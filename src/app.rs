@@ -72,6 +72,12 @@ enum PendingAction {
     OpenFiles,
     OpenFolder,
     Quit,
+    /// Edit > Load JSON: replaces the displayed chunk (discarding only
+    /// that chunk's edits).
+    LoadJson,
+    /// Edit > Load Image: replaces the image (discarding only a
+    /// previous image replacement).
+    LoadImage,
 }
 
 /// The in-app "Save File" dialog (PLAN2.md: the user can edit the
@@ -130,6 +136,15 @@ struct Viewer {
     confirm: Option<PendingAction>,
     /// The in-app save dialog, while open.
     save_dialog: Option<SaveDialog>,
+    /// Replacement image loaded via Edit > Load Image (raw PNG bytes).
+    /// In-memory only until Save (PLAN2.md, Load Image).
+    image_override: Option<Vec<u8>>,
+    /// Texture for the replacement image, lazily decoded.
+    override_texture: Option<egui::TextureHandle>,
+    /// Decode failure for the replacement image.
+    override_error: Option<String>,
+    /// Message shown in a rejection modal (invalid Load JSON input).
+    reject_modal: Option<String>,
 }
 
 impl Viewer {
@@ -166,6 +181,10 @@ impl Viewer {
             edits: BTreeMap::new(),
             confirm: None,
             save_dialog: None,
+            image_override: None,
+            override_texture: None,
+            override_error: None,
+            reject_modal: None,
         };
         viewer.reload_card();
         viewer
@@ -216,19 +235,39 @@ impl Viewer {
     }
 
     /// Whether the displayed card has unsaved changes (PLAN2.md, State
-    /// model / UX plumbing). Image replacement joins in Stage 5.
+    /// model / UX plumbing): edited chunks plus a pending image
+    /// replacement.
     fn dirty(&self) -> bool {
-        !self.edits.is_empty()
+        !self.edits.is_empty() || self.image_override.is_some()
     }
 
-    /// Discard unsaved changes and return to the original card data.
-    /// Restoring also leaves Edit Fields mode; saving destroys restore
-    /// data by clearing the edits (PLAN2.md, Restore semantics).
+    /// Discard unsaved changes and return to the original card data:
+    /// reload from disk (payloads may have been mutated in memory) and
+    /// drop all in-memory state. Restoring also leaves Edit Fields
+    /// mode; saving destroys restore data (PLAN2.md, Restore
+    /// semantics).
     fn restore(&mut self) {
-        self.edits.clear();
-        self.edit_mode = false;
+        let keep_chunk = self.display_chunk;
+        self.discard_all();
+        self.reload_card();
+        self.display_chunk = keep_chunk.min(
+            self.card
+                .as_ref()
+                .map(|c| c.payloads.len().saturating_sub(1))
+                .unwrap_or(0),
+        );
         self.status =
             Some(("Unsaved changes discarded; original card restored".into(), false));
+    }
+
+    /// Drop every unsaved in-memory change (used when switching cards,
+    /// quitting, opening files).
+    fn discard_all(&mut self) {
+        self.edits.clear();
+        self.image_override = None;
+        self.override_texture = None;
+        self.override_error = None;
+        self.edit_mode = false;
     }
 
     /// Save all edited chunks of the displayed card to a new file,
@@ -257,7 +296,7 @@ impl Viewer {
     /// Write the edits to `chosen`. Falls back to the default name when
     /// the user points at the original file, and bumps the digits when
     /// the chosen file already exists (PLAN2.md, Saving).
-    fn save_to(&mut self, mut chosen: PathBuf, ui: &mut egui::Ui) {
+    fn save_to(&mut self, mut chosen: PathBuf) {
         let Some(card) = self.card.as_ref() else {
             return;
         };
@@ -274,23 +313,74 @@ impl Viewer {
             }
         }
 
-        let outcome = std::fs::read(&card.path)
-            .map_err(|e| e.to_string())
-            .and_then(|orig| crate::card::write_edited_png(&orig, card, &self.edits))
-            .and_then(|bytes| std::fs::write(&chosen, bytes).map_err(|e| e.to_string()));
+        let outcome = if let Some(image) = self.image_override.clone() {
+            // Image replacement (PLAN2.md, Load Image semantics): build
+            // the new card around the replacement image, embedding the
+            // card's chunks (edits applied) as fresh tEXt chunks.
+            match self.embedded_chunks() {
+                Ok(chunks) => crate::card::write_card_onto_image(&image, &chunks)
+                    .and_then(|bytes| std::fs::write(&chosen, bytes).map_err(|e| e.to_string())),
+                Err(e) => Err(e),
+            }
+        } else {
+            std::fs::read(&card.path)
+                .map_err(|e| e.to_string())
+                .and_then(|orig| crate::card::write_edited_png(&orig, card, &self.edits))
+                .and_then(|bytes| std::fs::write(&chosen, bytes).map_err(|e| e.to_string()))
+        };
         match outcome {
             Ok(()) => {
                 self.status = Some((format!("Saved: {}", chosen.display()), false));
                 // The edits are committed; restore data is destroyed.
-                self.edits.clear();
-                self.edit_mode = false;
+                self.discard_all();
             }
             Err(e) => {
                 self.status =
                     Some((format!("Save to {} failed: {e}", chosen.display()), true));
             }
         }
-        ui.ctx().request_repaint();
+    }
+
+    /// The card's chunks as (keyword, full JSON) pairs, with edits
+    /// applied - the embedding for a save around a replacement image.
+    fn embedded_chunks(&self) -> Result<Vec<(&'static str, serde_json::Value)>, String> {
+        let card = self.card.as_ref().ok_or("no card loaded")?;
+        Ok(card
+            .payloads
+            .iter()
+            .enumerate()
+            .map(|(i, payload)| match self.edits.get(&i) {
+                Some(edit) => (payload.edited_keyword(edit), payload.edited_raw(edit)),
+                None => (payload.kind.keyword(), payload.raw.clone()),
+            })
+            .collect())
+    }
+
+    /// The rejection modal for invalid Load JSON input (PLAN2.md:
+    /// "reject with a warning in a modal dialogue").
+    fn reject_modal_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(message) = self.reject_modal.clone() else {
+            return;
+        };
+        let response = egui::Modal::new(ui.make_persistent_id("reject_modal")).show(
+            ui.ctx(),
+            |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(4.0);
+                    ui.strong("Could not load");
+                    ui.label(&message);
+                    ui.add_space(8.0);
+                    if ui.button("OK").clicked() {
+                        self.reject_modal = None;
+                        ui.close();
+                    }
+                    ui.add_space(4.0);
+                });
+            },
+        );
+        if response.should_close() {
+            self.reject_modal = None;
+        }
     }
 
     /// The in-app save dialog: the full path prefilled and editable,
@@ -347,17 +437,183 @@ impl Viewer {
             Some(None) => self.save_dialog = None,
             Some(Some(path)) => {
                 self.save_dialog = None;
-                self.save_to(path, ui);
+                self.save_to(path);
             }
             None => {}
         }
     }
 
-    /// Run an action that discards unsaved changes, asking for
-    /// confirmation first while the card is dirty (PLAN2.md: warn, but
-    /// not when the user restores on purpose).
-    fn maybe_confirm(&mut self, action: PendingAction, ui: &mut egui::Ui) {
-        if self.dirty() {
+    /// Edit > Load JSON: pick a JSON file (PLAN2.md, Load JSON).
+    fn load_json_dialog(&mut self, ui: &mut egui::Ui) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Choose a card or lorebook JSON file")
+            .add_filter("JSON files", &["json"])
+            .pick_file()
+        else {
+            return;
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(text) => self.load_json_text(&text, &path, ui),
+            Err(e) => {
+                self.reject_modal =
+                    Some(format!("Could not read {}: {e}", path.display()));
+            }
+        }
+    }
+
+    /// Apply loaded JSON to the displayed chunk (PLAN2.md, Load JSON).
+    fn load_json_text(&mut self, text: &str, path: &std::path::Path, ui: &mut egui::Ui) {
+        let value: serde_json::Value = match serde_json::from_str(text) {
+            Ok(v) => v,
+            Err(e) => {
+                self.reject_modal = Some(format!("{} is not valid JSON: {e}", path.display()));
+                return;
+            }
+        };
+        let idx = self.display_chunk;
+        let loaded = edit::classify_loaded_json(&value);
+        match loaded {
+            edit::LoadedJson::Card(raw, spec, data) => {
+                if let Some(card) = self.card.as_mut() {
+                    let payload = match card.payloads.get_mut(idx) {
+                        Some(p) => p,
+                        None => {
+                            self.reject_modal = Some("no card chunk to replace".into());
+                            return;
+                        }
+                    };
+                    let kind = match spec {
+                        crate::card::SpecVersion::V3 => crate::card::PayloadKind::Ccv3,
+                        crate::card::SpecVersion::Aicc => payload.kind,
+                        _ => crate::card::PayloadKind::Chara,
+                    };
+                    payload.kind = kind;
+                    payload.spec = spec;
+                    payload.data = data.clone();
+                    payload.raw = raw.clone();
+                    self.edits.insert(
+                        idx,
+                        crate::card::ChunkEdit {
+                            data,
+                            spec,
+                            raw: Some(raw),
+                        },
+                    );
+                    let name = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("?");
+                    self.status = Some((
+                        format!("Loaded {name}: replaces {}", payload.label()),
+                        false,
+                    ));
+                }
+            }
+            edit::LoadedJson::Lorebook(name, entries) => {
+                if let Some(card) = self.card.as_mut() {
+                    let payload = match card.payloads.get_mut(idx) {
+                        Some(p) => p,
+                        None => {
+                            self.reject_modal = Some("no card chunk to load into".into());
+                            return;
+                        }
+                    };
+                    let spec = payload.spec;
+                    let mut data = self
+                        .edits
+                        .get(&idx)
+                        .map(|e| e.data.clone())
+                        .unwrap_or_else(|| payload.data.clone());
+                    let count = entries.len();
+                    if !edit::apply_lorebook(&mut data, spec, name.as_deref(), entries) {
+                        self.reject_modal = Some(
+                            "the lorebook could not be applied to this chunk".into(),
+                        );
+                        return;
+                    }
+                    // Same-spec edit: the envelope is derived from the
+                    // payload's raw, with data replaced.
+                    let chunk_edit = crate::card::ChunkEdit {
+                        data: data.clone(),
+                        spec,
+                        raw: None,
+                    };
+                    payload.data = data;
+                    payload.raw = payload.edited_raw(&chunk_edit);
+                    self.edits.insert(idx, chunk_edit);
+                    let name = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("?");
+                    self.status = Some((
+                        format!(
+                            "Loaded lorebook from {name}: {} entr{} replace {}",
+                            count,
+                            if count == 1 { "y" } else { "ies" },
+                            payload.label()
+                        ),
+                        false,
+                    ));
+                }
+            }
+            edit::LoadedJson::Invalid(reason) => {
+                self.reject_modal =
+                    Some(format!("Could not load {}: {reason}", path.display()));
+            }
+        }
+        ui.ctx().request_repaint();
+    }
+
+    /// Edit > Load Image: pick a replacement PNG (PLAN2.md, Load
+    /// Image). Any PNG is accepted; it replaces the image in memory
+    /// only, until Save.
+    fn load_image_dialog(&mut self, ui: &mut egui::Ui) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Choose a replacement image")
+            .add_filter("PNG images", &["png"])
+            .pick_file()
+        else {
+            return;
+        };
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                if !crate::card::is_png_bytes(&bytes) {
+                    self.reject_modal =
+                        Some(format!("{} is not a valid PNG file", path.display()));
+                    return;
+                }
+                self.image_override = Some(bytes);
+                self.override_texture = None;
+                self.override_error = None;
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("?");
+                self.status = Some((
+                    format!("Image replaced with {name} (in-memory until Save)"),
+                    false,
+                ));
+            }
+            Err(e) => {
+                self.reject_modal = Some(format!("Could not read {}: {e}", path.display()));
+            }
+        }
+        ui.ctx().request_repaint();
+    }
+
+    /// Run an action that may discard unsaved changes, asking for
+    /// confirmation first when it actually does (PLAN2.md: warn, but
+    /// not when the user restores on purpose). Loading JSON only
+    /// discards the displayed chunk's edits; loading an image only
+    /// discards a previous image replacement; everything else discards
+    /// the whole card's in-memory state.
+    fn request(&mut self, action: PendingAction, ui: &mut egui::Ui) {
+        let needs_confirm = match action {
+            PendingAction::LoadJson => self.edits.contains_key(&self.display_chunk),
+            PendingAction::LoadImage => self.image_override.is_some(),
+            _ => self.dirty(),
+        };
+        if needs_confirm {
             self.confirm = Some(action);
         } else {
             self.perform(action, ui);
@@ -365,21 +621,62 @@ impl Viewer {
     }
 
     fn perform(&mut self, action: PendingAction, ui: &mut egui::Ui) {
-        // The action discards the edits.
-        self.edits.clear();
-        self.edit_mode = false;
         match action {
-            PendingAction::Step(delta) => self.step(delta),
-            PendingAction::OpenFiles => self.pending_dialog = Some(PendingDialog::Files),
-            PendingAction::OpenFolder => self.pending_dialog = Some(PendingDialog::Folder),
+            PendingAction::Step(delta) => {
+                self.discard_all();
+                self.step(delta);
+            }
+            PendingAction::OpenFiles => {
+                self.discard_all();
+                self.pending_dialog = Some(PendingDialog::Files);
+            }
+            PendingAction::OpenFolder => {
+                self.discard_all();
+                self.pending_dialog = Some(PendingDialog::Folder);
+            }
             PendingAction::Quit => {
+                self.discard_all();
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            PendingAction::LoadJson => {
+                // Replacing the displayed chunk discards only that
+                // chunk's edits (PLAN2.md: "replaces only the currently
+                // displayed chunk").
+                self.edits.remove(&self.display_chunk);
+                self.load_json_dialog(ui);
+            }
+            PendingAction::LoadImage => {
+                self.image_override = None;
+                self.override_texture = None;
+                self.override_error = None;
+                self.load_image_dialog(ui);
             }
         }
     }
 
     /// Texture for the current card, decoding and uploading it lazily.
+    /// A replacement image (Edit > Load Image) takes precedence.
     fn texture_for(&mut self, ui: &mut egui::Ui) -> Option<egui::TextureHandle> {
+        if let Some(bytes) = self.image_override.clone() {
+            if let Some(tex) = self.override_texture.clone() {
+                return Some(tex);
+            }
+            return match decode_image_bytes(&bytes) {
+                Ok(color_image) => {
+                    let tex = ui.ctx().load_texture(
+                        "replacement image",
+                        color_image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.override_texture = Some(tex.clone());
+                    Some(tex)
+                }
+                Err(e) => {
+                    self.override_error = Some(e);
+                    None
+                }
+            };
+        }
         let path = self.files.get(self.index)?.clone();
         if let Some(tex) = self.textures.get(&path) {
             return Some(tex.clone());
@@ -404,8 +701,16 @@ impl Viewer {
 }
 
 fn decode_to_color_image(path: &std::path::Path) -> Result<(egui::ColorImage, String), String> {
-    let img = image::ImageReader::open(path)
-        .map_err(|e| format!("could not open image: {e}"))?
+    let bytes = std::fs::read(path).map_err(|e| format!("could not open image: {e}"))?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "texture".into());
+    Ok((decode_image_bytes(&bytes)?, name))
+}
+
+fn decode_image_bytes(bytes: &[u8]) -> Result<egui::ColorImage, String> {
+    let img = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| format!("could not read image: {e}"))?
         .decode()
@@ -425,11 +730,7 @@ fn decode_to_color_image(path: &std::path::Path) -> Result<(egui::ColorImage, St
     };
     let color =
         egui::ColorImage::from_rgba_unmultiplied(size_ok.into(), rgba.as_flat_samples().as_slice());
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "texture".into());
-    Ok((color, name))
+    Ok(color)
 }
 
 fn detect_system_dark() -> bool {
@@ -471,11 +772,11 @@ impl eframe::App for Viewer {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     if ui.button("Open Files...").clicked() {
-                        self.maybe_confirm(PendingAction::OpenFiles, ui);
+                        self.request(PendingAction::OpenFiles, ui);
                         ui.close();
                     }
                     if ui.button("Open Folder...").clicked() {
-                        self.maybe_confirm(PendingAction::OpenFolder, ui);
+                        self.request(PendingAction::OpenFolder, ui);
                         ui.close();
                     }
                     ui.separator();
@@ -496,7 +797,7 @@ impl eframe::App for Viewer {
                     }
                     ui.separator();
                     if ui.button("Quit").clicked() {
-                        self.maybe_confirm(PendingAction::Quit, ui);
+                        self.request(PendingAction::Quit, ui);
                         ui.close();
                     }
                 });
@@ -513,9 +814,26 @@ impl eframe::App for Viewer {
                         ui.ctx().request_repaint();
                     }
                     ui.separator();
-                    // Load JSON and Load Image arrive in Stage 5.
-                    ui.add_enabled(false, egui::Button::new("Load JSON"));
-                    ui.add_enabled(false, egui::Button::new("Load Image"));
+                    // Load JSON and Load Image (PLAN2.md); both need a
+                    // displayed chunk to act on.
+                    let has_card = self
+                        .card
+                        .as_ref()
+                        .is_some_and(|c| !c.payloads.is_empty());
+                    if ui
+                        .add_enabled(has_card, egui::Button::new("Load JSON"))
+                        .clicked()
+                    {
+                        self.request(PendingAction::LoadJson, ui);
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(has_card, egui::Button::new("Load Image"))
+                        .clicked()
+                    {
+                        self.request(PendingAction::LoadImage, ui);
+                        ui.close();
+                    }
                     if ui
                         .add_enabled(self.dirty(), egui::Button::new("Restore"))
                         .clicked()
@@ -539,6 +857,7 @@ impl eframe::App for Viewer {
         self.about_modal(ui);
         self.confirm_modal(ui);
         self.save_modal(ui);
+        self.reject_modal_ui(ui);
 
         if let Some(kind) = self.pending_dialog.take() {
             match kind {
@@ -738,12 +1057,12 @@ impl Viewer {
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(count > 1 && self.index > 0, |ui| {
                     if ui.button("<").on_hover_text("Previous card").clicked() {
-                        self.maybe_confirm(PendingAction::Step(-1), ui);
+                        self.request(PendingAction::Step(-1), ui);
                     }
                 });
                 ui.add_enabled_ui(count > 1 && self.index + 1 < count, |ui| {
                     if ui.button(">").on_hover_text("Next card").clicked() {
-                        self.maybe_confirm(PendingAction::Step(1), ui);
+                        self.request(PendingAction::Step(1), ui);
                     }
                 });
                 ui.separator();
@@ -1033,6 +1352,7 @@ impl Viewer {
                 crate::card::ChunkEdit {
                     data,
                     spec: crate::card::SpecVersion::V3,
+                    raw: None,
                 },
             );
         }
@@ -1104,6 +1424,7 @@ impl Viewer {
                             crate::card::ChunkEdit {
                                 data,
                                 spec: spec_after,
+                                raw: None,
                             },
                         );
                     }
@@ -1126,7 +1447,11 @@ impl Viewer {
             let outer = ui.available_rect_before_wrap();
             let texture = self.texture_for(ui);
             let path = self.files.get(self.index).cloned();
-            let error = path.as_ref().and_then(|p| self.texture_errors.get(p).cloned());
+            let error = if self.image_override.is_some() {
+                self.override_error.clone()
+            } else {
+                path.as_ref().and_then(|p| self.texture_errors.get(p).cloned())
+            };
 
             match texture {
                 Some(tex) => {
@@ -1515,6 +1840,10 @@ mod tests {
             edits: BTreeMap::new(),
             confirm: None,
             save_dialog: None,
+            image_override: None,
+            override_texture: None,
+            override_error: None,
+            reject_modal: None,
         };
         viewer.card = Some(first);
         viewer
@@ -1692,6 +2021,63 @@ mod tests {
         assert!(!viewer.about_open, "escape must close the About dialog");
 
         std::fs::remove_file(a).ok();
+    }
+
+    #[test]
+    fn save_with_image_replacement_writes_new_image_and_edits() {
+        // The card: one V2 chunk. The replacement image: a different
+        // (fake) image body with its own stray card chunk, which must
+        // be stripped.
+        let dir = std::env::temp_dir().join(format!("zd-ccv-imgsave-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let card_png = dir.join("hero.png");
+        std::fs::write(&card_png, png_card("Hero", "d")).unwrap();
+
+        let replacement = {
+            let mut body = b"chara".to_vec();
+            body.push(0);
+            let json = serde_json::json!({"name": "Other", "description": "x"});
+            body.extend_from_slice(STANDARD.encode(json.to_string()).as_bytes());
+            let mut out = vec![0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+            out.extend_from_slice(&chunk(b"IHDR", &[0u8; 13]));
+            out.extend_from_slice(&chunk(b"IDAT", b"new-image-data"));
+            out.extend_from_slice(&chunk(b"tEXt", &body));
+            out.extend_from_slice(&chunk(b"IEND", b""));
+            out
+        };
+
+        let mut viewer = make_viewer(vec![card_png]);
+        viewer.display_chunk = 0;
+        let data = viewer.card.as_ref().unwrap().payloads[0].data.clone();
+        viewer.edits.insert(
+            0,
+            crate::card::ChunkEdit {
+                data: serde_json::json!({"name": "Heroa", "description": "d"}),
+                spec: crate::card::SpecVersion::V2,
+                raw: None,
+            },
+        );
+        viewer.image_override = Some(replacement);
+
+        let out_path = dir.join("out.st.00.png");
+        viewer.save_to(out_path.clone());
+
+        let saved = crate::card::load(&out_path);
+        assert_eq!(saved.payloads.len(), 1, "replacement image's chunk stripped");
+        assert_eq!(saved.payloads[0].data["name"], "Heroa");
+        let bytes = std::fs::read(&out_path).unwrap();
+        assert!(bytes
+            .windows(b"new-image-data".len())
+            .any(|w| w == b"new-image-data"));
+        assert!(!bytes
+            .windows(b"fake-image-data".len())
+            .any(|w| w == b"fake-image-data"));
+        assert!(
+            !viewer.dirty(),
+            "saving destroys the restore data (override + edits)"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -839,28 +839,37 @@ pub struct ChunkEdit {
     pub data: serde_json::Value,
     /// The spec to save the chunk as.
     pub spec: SpecVersion,
+    /// Full JSON to embed instead of deriving it from the original
+    /// payload. Used by Load JSON, which replaces the whole chunk
+    /// (PLAN2.md): the loaded file's envelope (spec, id, ...) is kept.
+    pub raw: Option<serde_json::Value>,
 }
 
 impl CardPayload {
-    /// The chunk's keyword after the edit. A chunk upgraded to V3 is
-    /// written as a `ccv3` chunk; AICC keeps the keyword it was
-    /// embedded under; plain V1/V2 keep `chara`.
+    /// The chunk's keyword after the edit. A chunk upgraded to V3 (or
+    /// loaded as V3) is written as a `ccv3` chunk; a V1/V2 chunk needs
+    /// the `chara` keyword; AICC keeps the keyword it was embedded
+    /// under.
     pub fn edited_keyword(&self, edit: &ChunkEdit) -> &'static str {
         match edit.spec {
             SpecVersion::V3 => PayloadKind::Ccv3.keyword(),
-            _ => self.kind.keyword(),
+            SpecVersion::Aicc => self.kind.keyword(),
+            _ => PayloadKind::Chara.keyword(),
         }
     }
 
     /// The full card JSON for the edited chunk, as it will be embedded
     /// in the saved PNG.
     ///
-    /// A V3 (or upgraded-to-V3) chunk gets a fresh `chara_card_v3`
-    /// envelope - the original chunk is discarded on upgrade
-    /// (PLAN2.md, Saving). AICC and same-spec chunks keep their
-    /// original envelope with only `data` replaced; a V1 chunk keeps
-    /// its flat shape.
+    /// A `raw` override (Load JSON) is used as-is. Otherwise a V3 (or
+    /// upgraded-to-V3) chunk gets a fresh `chara_card_v3` envelope -
+    /// the original chunk is discarded on upgrade (PLAN2.md, Saving).
+    /// AICC and same-spec chunks keep their original envelope with only
+    /// `data` replaced; a V1 chunk keeps its flat shape.
     pub fn edited_raw(&self, edit: &ChunkEdit) -> serde_json::Value {
+        if let Some(raw) = &edit.raw {
+            return raw.clone();
+        }
         match edit.spec {
             SpecVersion::V3 => {
                 let mut raw = match self.raw.as_object() {
@@ -1062,6 +1071,44 @@ pub fn write_edited_png(
                 _ => out.extend_from_slice(&orig[start..end]),
             }
         }
+    }
+    Ok(out)
+}
+
+/// Whether the bytes start with the PNG signature.
+pub fn is_png_bytes(data: &[u8]) -> bool {
+    data.starts_with(&PNG_SIGNATURE)
+}
+
+/// Build a card PNG around a (new) image (PLAN2.md, Load Image):
+/// all card text chunks of the image itself are stripped (any image is
+/// accepted; if it is a valid card its chunks must not survive), all
+/// other chunks are preserved byte-for-byte, and the given card chunks
+/// are inserted as fresh `tEXt` chunks directly before IEND.
+///
+/// `chunks` are (keyword, full card JSON) pairs.
+pub fn write_card_onto_image(
+    image_png: &[u8],
+    chunks: &[(&'static str, serde_json::Value)],
+) -> Result<Vec<u8>, String> {
+    let spans = chunk_spans(image_png)?;
+    let is_card_chunk = |typ: &[u8; 4], body: &[u8]| {
+        text_chunk_keyword(typ, body)
+            .is_some_and(|kw| kw.eq_ignore_ascii_case("chara") || kw.eq_ignore_ascii_case("ccv3"))
+    };
+    let mut out = Vec::with_capacity(image_png.len() + 256);
+    out.extend_from_slice(&PNG_SIGNATURE);
+    for &(start, end, typ) in &spans {
+        let body = &image_png[start + 8..end - 4];
+        if is_card_chunk(&typ, body) {
+            continue; // the image's own card chunks are stripped
+        }
+        if typ == *b"IEND" {
+            for (keyword, json) in chunks {
+                out.extend_from_slice(&card_text_chunk(keyword, &encode_payload(json)));
+            }
+        }
+        out.extend_from_slice(&image_png[start..end]);
     }
     Ok(out)
 }
@@ -1769,7 +1816,7 @@ mod tests {
         data["name"] = serde_json::json!("Alicia");
         let mut edits = BTreeMap::new();
         // Editing a V2 chunk upgrades it to V3.
-        edits.insert(0, ChunkEdit { data, spec: SpecVersion::V3 });
+        edits.insert(0, ChunkEdit { data, spec: SpecVersion::V3, raw: None });
 
         let saved = write_edited_png(&orig, &card, &edits).unwrap();
         let saved_path = temp_file("rt-saved.png", &saved);
@@ -1801,7 +1848,7 @@ mod tests {
         let mut data = card.payloads[1].data.clone();
         data["name"] = serde_json::json!("Bianca");
         let mut edits = BTreeMap::new();
-        edits.insert(1, ChunkEdit { data, spec: SpecVersion::V2 });
+        edits.insert(1, ChunkEdit { data, spec: SpecVersion::V2, raw: None });
 
         let saved = write_edited_png(&orig, &card, &edits).unwrap();
 
@@ -1837,7 +1884,7 @@ mod tests {
         let mut data = card.payloads[1].data.clone();
         data["name"] = serde_json::json!("Bianca");
         let mut edits = BTreeMap::new();
-        edits.insert(1, ChunkEdit { data, spec: SpecVersion::V3 });
+        edits.insert(1, ChunkEdit { data, spec: SpecVersion::V3, raw: None });
 
         let saved = write_edited_png(&orig, &card, &edits).unwrap();
         let saved_path = temp_file("upg-saved.png", &saved);
@@ -1867,7 +1914,7 @@ mod tests {
         let mut data = card.payloads[0].data.clone();
         data["name"] = serde_json::json!("Ines Varga");
         let mut edits = BTreeMap::new();
-        edits.insert(0, ChunkEdit { data, spec: SpecVersion::Aicc });
+        edits.insert(0, ChunkEdit { data, spec: SpecVersion::Aicc, raw: None });
 
         let saved = write_edited_png(&orig, &card, &edits).unwrap();
         let saved_path = temp_file("aicc-saved.png", &saved);
@@ -1880,6 +1927,35 @@ mod tests {
             serde_json::json!("6b1f2d0e-93a4-4c7e-b5d8-2f1a0c9e7d42")
         );
         assert_eq!(reloaded.payloads[0].raw["spec"], serde_json::json!("aicc_card"));
+    }
+
+    #[test]
+    fn card_onto_image_strips_the_images_own_chunks() {
+        // The replacement image is itself a card; its chunk must not
+        // survive, ours are inserted before IEND.
+        let image = png_with(&[
+            text_chunk("chara", &b64(&card_json("Other", Some("chara_card_v2")))),
+        ]);
+        let json: serde_json::Value =
+            serde_json::from_str(&card_json("Alice", Some("chara_card_v2"))).unwrap();
+        let out = write_card_onto_image(&image, &[("chara", json.clone())]).unwrap();
+
+        let path = temp_file("onto.png", &out);
+        let card = load(&path);
+        assert_eq!(card.payloads.len(), 1, "image's own chunk stripped");
+        assert_eq!(card.payloads[0].data["name"], "Alice");
+        assert!(card.warnings.is_empty(), "{:?}", card.warnings);
+        // The image data survives.
+        assert!(out
+            .windows(b"fake-image-data".len())
+            .any(|w| w == b"fake-image-data"));
+        // Our chunk sits directly before IEND.
+        let iend = out.windows(4).position(|w| w == b"IEND").unwrap();
+        let chara = out
+            .windows(5)
+            .position(|w| w == b"chara")
+            .unwrap();
+        assert!(chara < iend);
     }
 
     #[test]
@@ -1956,7 +2032,7 @@ mod tests {
             let mut e = BTreeMap::new();
             e.insert(
                 0,
-                ChunkEdit { data: card.payloads[0].data.clone(), spec: SpecVersion::V2 },
+                ChunkEdit { data: card.payloads[0].data.clone(), spec: SpecVersion::V2, raw: None },
             );
             e
         })

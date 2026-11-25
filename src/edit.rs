@@ -256,6 +256,190 @@ pub fn st_list_from_text(text: &str) -> Vec<String> {
     items
 }
 
+// ---------------------------------------------------------------------------
+// Load JSON (PLAN2.md): card and lorebook detection and conversion
+// ---------------------------------------------------------------------------
+
+/// What a JSON file loaded via Edit > Load JSON turned out to be.
+pub enum LoadedJson {
+    /// A card: (full JSON, spec, character data).
+    Card(serde_json::Value, crate::card::SpecVersion, serde_json::Value),
+    /// A lorebook: (name if the file has one, entries).
+    Lorebook(Option<String>, Vec<serde_json::Value>),
+    /// Neither a card nor a lorebook; the message explains why.
+    Invalid(String),
+}
+
+/// Detect what a loaded JSON file is (PLAN2.md, Load JSON): any card
+/// JSON (V1/V2/V3/AICC) or one of the three lorebook shapes, all
+/// auto-detected. Lorebook entry data is carried over without
+/// modifying entry fields.
+pub fn classify_loaded_json(value: &serde_json::Value) -> LoadedJson {
+    if !value.is_object() {
+        return LoadedJson::Invalid("the file is not a JSON object".into());
+    }
+    // Card?
+    match value.get("spec").and_then(|s| s.as_str()) {
+        Some("chara_card_v2") => {
+            return card_loaded(value, crate::card::SpecVersion::V2);
+        }
+        Some("chara_card_v3") => {
+            return card_loaded(value, crate::card::SpecVersion::V3);
+        }
+        Some("aicc_card") => {
+            return card_loaded(value, crate::card::SpecVersion::Aicc);
+        }
+        Some(other) => {
+            return LoadedJson::Invalid(format!(
+                "unknown card spec: {other}"
+            ));
+        }
+        None => {
+            // Lorebook shapes first: they may also carry a name, which
+            // must not be mistaken for a flat V1 card.
+            if value.get("worldbook_entries").is_some() {
+                // AICC world object.
+                let name = value
+                    .get("worldbook_name")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                return LoadedJson::Lorebook(name, entries_of(value, "worldbook_entries"));
+            }
+            match value.get("entries") {
+                Some(entries) if entries.is_array() => {
+                    // Embedded character book form.
+                    let name = value
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    return LoadedJson::Lorebook(name, entries_array(entries));
+                }
+                Some(entries) if entries.is_object() => {
+                    // Standalone SillyTavern world info: entries keyed by id.
+                    let list = world_info_to_book_entries(entries);
+                    return LoadedJson::Lorebook(None, list);
+                }
+                _ => {}
+            }
+            // V1: flat JSON without a spec wrapper.
+            if value.get("name").is_some_and(|n| n.is_string()) {
+                return card_loaded(value, crate::card::SpecVersion::V1);
+            }
+        }
+    }
+    LoadedJson::Invalid(
+        "not a card JSON (no known spec) and not a lorebook (no entries)".into(),
+    )
+}
+
+fn card_loaded(
+    value: &serde_json::Value,
+    spec: crate::card::SpecVersion,
+) -> LoadedJson {
+    let data = match spec {
+        crate::card::SpecVersion::V1 => value.clone(),
+        _ => match value.get("data") {
+            Some(data) if data.is_object() => data.clone(),
+            _ => {
+                return LoadedJson::Invalid(
+                    "the card JSON has no data object".into(),
+                );
+            }
+        },
+    };
+    LoadedJson::Card(value.clone(), spec, data)
+}
+
+fn entries_of(value: &serde_json::Value, key: &str) -> Vec<serde_json::Value> {
+    value.get(key).map(entries_array).unwrap_or_default()
+}
+
+fn entries_array(value: &serde_json::Value) -> Vec<serde_json::Value> {
+    value.as_array().cloned().unwrap_or_default()
+}
+
+/// Map a standalone SillyTavern world info entry list into the embedded
+/// character book shape: `key` becomes `keys`, `keysecondary` becomes
+/// `secondary_keys`; every other field is carried over untouched
+/// (PLAN2.md, Load JSON).
+pub fn world_info_to_book_entries(entries: &serde_json::Value) -> Vec<serde_json::Value> {
+    entries
+        .as_object()
+        .map(|map| {
+            map.values()
+                .map(|entry| {
+                    let mut e = entry.clone();
+                    if let Some(obj) = e.as_object_mut() {
+                        if let Some(keys) = obj.remove("key") {
+                            obj.insert("keys".into(), keys);
+                        }
+                        if let Some(secondary) = obj.remove("keysecondary") {
+                            obj.insert("secondary_keys".into(), secondary);
+                        }
+                    }
+                    e
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Write a loaded lorebook into a chunk's character data (PLAN2.md,
+/// Load JSON): the displayed chunk's own book is replaced wholesale.
+/// For ST chunks the `character_book` object is replaced; for AICC
+/// chunks `world.worldbook_name` + `world.worldbook_entries` are.
+/// Entry data is carried over without modification.
+pub fn apply_lorebook(
+    data: &mut serde_json::Value,
+    spec: crate::card::SpecVersion,
+    name: Option<&str>,
+    entries: Vec<serde_json::Value>,
+) -> bool {
+    let Some(obj) = data.as_object_mut() else {
+        return false;
+    };
+    match spec {
+        crate::card::SpecVersion::Aicc => {
+            let world = obj
+                .entry("world")
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(world_obj) = world.as_object_mut() {
+                if let Some(name) = name {
+                    world_obj.insert(
+                        "worldbook_name".into(),
+                        serde_json::Value::String(name.to_string()),
+                    );
+                }
+                world_obj.insert(
+                    "worldbook_entries".into(),
+                    serde_json::Value::Array(entries),
+                );
+                true
+            } else {
+                false
+            }
+        }
+        _ => {
+            // Keep the existing book name when the loaded file has none.
+            let book_name = match name {
+                Some(name) => serde_json::Value::String(name.to_string()),
+                None => obj
+                    .get("character_book")
+                    .and_then(|b| b.get("name").cloned())
+                    .unwrap_or(serde_json::Value::String(String::new())),
+            };
+            obj.insert(
+                "character_book".into(),
+                serde_json::json!({
+                    "name": book_name,
+                    "entries": entries,
+                }),
+            );
+            true
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,5 +517,110 @@ mod tests {
 
         let items = vec!["a".to_string(), "b\nc".to_string()];
         assert_eq!(st_list_from_text(&st_list_to_text(&items)), items);
+    }
+
+    #[test]
+    fn classifies_card_shapes() {
+        let v2 = json!({"spec": "chara_card_v2", "spec_version": "2.0", "data": {"name": "A"}});
+        match classify_loaded_json(&v2) {
+            LoadedJson::Card(_, spec, data) => {
+                assert_eq!(spec, crate::card::SpecVersion::V2);
+                assert_eq!(data["name"], json!("A"));
+            }
+            _ => panic!("expected a V2 card"),
+        }
+        let v1 = json!({"name": "Flat", "description": "d"});
+        match classify_loaded_json(&v1) {
+            LoadedJson::Card(raw, spec, data) => {
+                assert_eq!(spec, crate::card::SpecVersion::V1);
+                assert_eq!(raw, v1);
+                assert_eq!(data["name"], json!("Flat"));
+            }
+            _ => panic!("expected a V1 card"),
+        }
+        let bad_spec = json!({"spec": "chara_card_v9", "data": {}});
+        assert!(matches!(classify_loaded_json(&bad_spec), LoadedJson::Invalid(_)));
+        let no_data = json!({"spec": "chara_card_v3"});
+        assert!(matches!(classify_loaded_json(&no_data), LoadedJson::Invalid(_)));
+        let not_object = json!([1, 2, 3]);
+        assert!(matches!(classify_loaded_json(&not_object), LoadedJson::Invalid(_)));
+        let junk = json!({"foo": "bar"});
+        assert!(matches!(classify_loaded_json(&junk), LoadedJson::Invalid(_)));
+    }
+
+    #[test]
+    fn classifies_the_three_lorebook_shapes() {
+        // AICC world object.
+        let aicc_world = json!({
+            "worldbook_name": "Lowmarsh",
+            "worldbook_entries": [{"keys": ["Heron"], "content": "ferry"}]
+        });
+        match classify_loaded_json(&aicc_world) {
+            LoadedJson::Lorebook(name, entries) => {
+                assert_eq!(name.as_deref(), Some("Lowmarsh"));
+                assert_eq!(entries.len(), 1);
+            }
+            _ => panic!("expected an AICC world lorebook"),
+        }
+
+        // Embedded character book form.
+        let book = json!({
+            "name": "My World",
+            "entries": [{"keys": ["a"], "content": "x"}]
+        });
+        match classify_loaded_json(&book) {
+            LoadedJson::Lorebook(name, entries) => {
+                assert_eq!(name.as_deref(), Some("My World"));
+                assert_eq!(entries.len(), 1);
+            }
+            _ => panic!("expected a character book"),
+        }
+
+        // Standalone ST world info: entries keyed by id, key/keysecondary
+        // field names.
+        let world_info = json!({
+            "entries": {
+                "0": {"uid": 0, "key": ["Heron"], "keysecondary": [], "content": "ferry"},
+                "1": {"uid": 1, "key": ["Warden"], "keysecondary": [], "content": "police"}
+            }
+        });
+        match classify_loaded_json(&world_info) {
+            LoadedJson::Lorebook(name, entries) => {
+                assert!(name.is_none());
+                assert_eq!(entries.len(), 2);
+                assert!(entries.iter().all(|e| e.get("keys").is_some()));
+                assert!(entries.iter().all(|e| e.get("key").is_none()));
+                assert!(entries.iter().all(|e| e.get("secondary_keys").is_some()));
+            }
+            _ => panic!("expected ST world info"),
+        }
+    }
+
+    #[test]
+    fn apply_lorebook_targets_the_right_container() {
+        // ST: character_book replaced wholesale.
+        let mut st = json!({"name": "Hero", "character_book": {"name": "Old", "entries": []}});
+        assert!(apply_lorebook(&mut st, crate::card::SpecVersion::V2, Some("New"), vec![
+            json!({"keys": ["a"]})
+        ]));
+        assert_eq!(st["character_book"]["name"], json!("New"));
+        assert_eq!(st["character_book"]["entries"].as_array().unwrap().len(), 1);
+
+        // ST with no name in the file: keep the existing book name.
+        let mut st2 = json!({"character_book": {"name": "Kept", "entries": []}});
+        assert!(apply_lorebook(&mut st2, crate::card::SpecVersion::V3, None, vec![]));
+        assert_eq!(st2["character_book"]["name"], json!("Kept"));
+
+        // AICC: world.worldbook_name + world.worldbook_entries, creating
+        // the world object when missing.
+        let mut aicc = json!({"name": "Ines"});
+        assert!(apply_lorebook(&mut aicc, crate::card::SpecVersion::Aicc, Some("Lowmarsh"), vec![
+            json!({"keys": ["Heron"]})
+        ]));
+        assert_eq!(aicc["world"]["worldbook_name"], json!("Lowmarsh"));
+        assert_eq!(
+            aicc["world"]["worldbook_entries"].as_array().unwrap().len(),
+            1
+        );
     }
 }

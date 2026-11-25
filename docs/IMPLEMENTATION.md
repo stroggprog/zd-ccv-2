@@ -202,6 +202,8 @@ and the digits segment; no other compatibility concerns per the user
 
 ## Stage 5 - Load JSON, Load Image, lorebook loading
 
+Status: complete
+
 - Load JSON: auto-detect V1/V2/V3/AICC card JSON and lorebook JSON;
   card JSON replaces the displayed chunk; invalid JSON rejected with a
   modal warning.
@@ -216,6 +218,31 @@ and the digits segment; no other compatibility concerns per the user
   note's path: export the (edited) data, build a new card around the
   new image, import the exported JSON - the PNG writer only ever
   handles the "new image + JSON chunks" shape.
+
+Built notes: `ChunkEdit` gained a `raw` override so a Load JSON card
+replacement embeds the loaded file's own envelope (spec, AICC id,
+...); `edited_keyword` now derives the chunk keyword from the spec
+after the edit. `card.rs` added `write_card_onto_image` (strips the
+replacement image's own chara/ccv3 chunks, preserves everything else
+byte-for-byte, inserts the card's chunks as fresh tEXt before IEND)
+and `is_png_bytes`. `edit.rs` added the GUI-free Load JSON layer:
+`classify_loaded_json` (cards V1/V2/V3/AICC; the three lorebook
+shapes - AICC world object, embedded character book, standalone ST
+world info with `key`/`keysecondary` -> `keys`/`secondary_keys`
+mapping; lorebook detection runs before the V1 flat-card heuristic so
+a named book is not mistaken for a card), plus `apply_lorebook`
+(character_book for ST chunks, world.worldbook_name/entries for
+AICC). `app.rs`: Load JSON replaces the displayed chunk in memory
+(payload mutated, edits entry with raw override) or loads a lorebook
+into the displayed chunk's book (keeping the existing book name when
+the file has none); Load Image stores the replacement PNG bytes,
+shown as the portrait until Save; Restore now re-loads the card from
+disk (payloads can be mutated) while keeping the chunk selection;
+the confirm modal gained per-action semantics (Load JSON only
+discards the displayed chunk's edits, Load Image only a previous
+replacement, everything else the full in-memory state); saves around
+a replacement image go through `write_card_onto_image` with all
+chunks (edits applied) embedded. Built as 2.0.10.
 
 ## Stage 6 - Conversions
 
