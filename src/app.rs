@@ -404,7 +404,9 @@ impl Viewer {
                 ));
                 ui.weak("A cross-platform viewer and editor for SillyTavern and AICC character cards");
                 ui.add_space(8.0);
-                ui.hyperlink_to("Repository: phil/zd-ccv-2", crate::update::REPO_URL);
+                // PLAN2.md (Fork Bookkeeping): the link shows the actual
+                // repository URL.
+                ui.hyperlink(crate::update::REPO_URL);
                 ui.add_space(8.0);
                 let check_button = ui.add_enabled_ui(!checking, |ui| {
                     ui.button("Check 4 Update").on_hover_text(
