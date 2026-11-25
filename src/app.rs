@@ -1454,6 +1454,16 @@ impl eframe::App for Viewer {
                         ui.close();
                     }
                 });
+                ui.menu_button("Help", |ui| {
+                    // The AICC card format reference (docs/PLAN2.md,
+                    // Folding) - opens in the system web browser.
+                    if ui.button("AICC format").clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(
+                            "https://rin.chat/card-format/".to_string(),
+                        ));
+                        ui.close();
+                    }
+                });
             });
         });
 

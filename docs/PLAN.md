@@ -73,14 +73,15 @@ Parsing rules:
 
 ## UI layout
 
-- Top: a simple menu bar with the option File (Open Files..., Open
-  Folder..., About, Quit). About opens a modal dialog (centered, dimmed
-  backdrop) showing the application name, the version in
-  `major.minor.build` format, a one-line description, a hyperlink to the
-  GitHub repository that opens the system web browser
-  (`https://github.com/stroggprog/zd-ccv`), a "Check 4 Update" button,
-  and a Close button; it also closes on Escape or a click outside the
-  dialog.
+- Top: a simple menu bar with the options File (Open Files..., Open
+  Folder..., About, Quit), Edit (added in version 2, see
+  docs/PLAN2.md), and Help (AICC format - opens
+  `https://rin.chat/card-format/` in the system web browser). About
+  opens a modal dialog (centered, dimmed backdrop) showing the
+  application name, the version in `major.minor.build` format, a
+  one-line description, a hyperlink to the repository that opens the
+  system web browser, a "Check 4 Update" button, and a Close button;
+  it also closes on Escape or a click outside the dialog.
 - Below the menu bar, a toolbar:
   - `<` and `>` buttons step to the previous/next card in the loaded list
     (disabled at the ends; wrap-around is not used).

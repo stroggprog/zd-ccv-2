@@ -352,3 +352,11 @@ ignores starting folders. rfd now uses its GTK3 backend
 open dialog starts in the last folder the user picked in, falling
 back to the current card's folder; picks are remembered for the next
 dialog.
+
+Help menu and executable rename (user request, built as 2.0.17):
+a Help menu with "AICC format" opens
+`https://rin.chat/card-format/` in the system web browser
+(PLAN.md's menu-bar description updated). The executable is renamed
+to `zd-ccv2` via a `[[bin]]` entry (the crate/package name and
+storage identity stay `zd-ccv`, so theme persistence survives);
+install.sh updated.
