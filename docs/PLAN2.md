@@ -62,7 +62,7 @@ When saving an edited JSON chunk, keep all image chunks, metadata, and character
   - save as an AICC card
   - offer to also save as a SillyTavern, and if so, create an STv3 chunk and copy the data to it, folding the data into the correct fields as per the spec below.
 - An edited file should be saved with <name>.<type>.<digits>.png where <name> is the base name of the file, <type> is either 'st' for SillyTavern format cards or 'aicc' for AICC format cards, and the final digits are incremented if the file already exists. The user should be given the option to edit the filename. The default location should be in the same folder as the original. The '.' separators keep AICC names in the site's style: the site appends '.aicc.png', so 'Arisa.aicc.png' saves as 'Arisa.aicc.00.png' - the '.aicc' infix stays intact so other programs that recognise AICC cards by it keep working.
-  - <name> is derived from the basename after removing any existing <type><sep><digits> suffix (the separators tried are '.' and '_', so re-saves don't pile up suffixes) and, when saving an AICC card, a trailing '.aicc' marker left by the site ('Arisa.aicc' -> 'Arisa')
+  - <name> is the plain basename: any existing <type><sep><digits> suffix of *either* format ('st' or 'aicc', with '.' or '_' separators) and any trailing format marker ('.aicc', '_aicc', '.st', '_st') is removed, so 'Arisa.aicc.00.png' converted to ST saves as 'Arisa.st.00.png'
 - New files should be named in the format <name>.<type>.<digits>.png where digits start at '00' and incremented as appropriate, and the name is provided by the user.
 - An ST card should only have ST chunks in it
 - An AICC should only have AICC chunks in it

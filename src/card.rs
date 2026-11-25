@@ -1113,13 +1113,19 @@ pub fn write_card_onto_image(
     Ok(out)
 }
 
-/// The file stem for saving, with any existing `<type><sep><digits>`
-/// suffix removed (tried with both the current `.` separators and the
-/// earlier `_` variants), and - when saving an AICC card - the site's
-/// trailing `.aicc` marker removed as well (PLAN2.md, Saving), so
-/// saving never piles up suffixes: `card.st.00` stays `card`, and
-/// `Arisa.aicc` becomes `Arisa`.
-pub fn save_base_name(path: &Path, type_tag: &str) -> String {
+/// Known format tags whose save suffixes and markers are stripped
+/// from the base name - both formats, regardless of what is being
+/// saved, so re-saving a converted card starts from the plain base
+/// name (`Arisa.aicc.00` + ST save -> `Arisa`).
+const SAVE_TAGS: [&str; 2] = ["st", "aicc"];
+
+/// The file stem for saving, with any existing
+/// `<sep><tag><sep><digits>` suffix removed - tried for both format
+/// tags with both the current `.` separators and the earlier `_`
+/// variants - and any trailing format marker (`.<tag>` / `_<tag>`)
+/// removed as well (PLAN2.md, Saving). Only the basename survives:
+/// `card.st.00` stays `card`, and `Arisa.aicc` becomes `Arisa`.
+pub fn save_base_name(path: &Path) -> String {
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -1128,24 +1134,28 @@ pub fn save_base_name(path: &Path, type_tag: &str) -> String {
     let base = stem.as_str();
 
     // Strip an existing `<sep><tag><sep><digits>` suffix.
-    for tag_sep in [".", "_"] {
-        for digit_sep in [".", "_"] {
-            let marker = format!("{tag_sep}{type_tag}{digit_sep}");
-            if let Some(pos) = base.rfind(&marker) {
-                let after = &base[pos + marker.len()..];
-                if !after.is_empty() && after.chars().all(|c| c.is_ascii_digit()) {
-                    return base[..pos].to_string();
+    for tag in SAVE_TAGS {
+        for tag_sep in [".", "_"] {
+            for digit_sep in [".", "_"] {
+                let marker = format!("{tag_sep}{tag}{digit_sep}");
+                if let Some(pos) = base.rfind(&marker) {
+                    let after = &base[pos + marker.len()..];
+                    if !after.is_empty() && after.chars().all(|c| c.is_ascii_digit()) {
+                        return base[..pos].to_string();
+                    }
                 }
             }
         }
     }
     // Strip a bare format marker (`.<tag>` - the site's style - or
     // `_<tag>`).
-    for tag_sep in [".", "_"] {
-        let marker = format!("{tag_sep}{type_tag}");
-        if let Some(rest) = base.strip_suffix(&marker) {
-            if !rest.is_empty() {
-                return rest.to_string();
+    for tag in SAVE_TAGS {
+        for tag_sep in [".", "_"] {
+            let marker = format!("{tag_sep}{tag}");
+            if let Some(rest) = base.strip_suffix(&marker) {
+                if !rest.is_empty() {
+                    return rest.to_string();
+                }
             }
         }
     }
@@ -1157,7 +1167,7 @@ pub fn save_base_name(path: &Path, type_tag: &str) -> String {
 /// not exist yet (00, 01, ...). The `.aicc` infix stays intact so other
 /// programs that recognise AICC cards by it keep working.
 pub fn save_file_path(path: &Path, type_tag: &str) -> PathBuf {
-    let base = save_base_name(path, type_tag);
+    let base = save_base_name(path);
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let mut n = 0u32;
     loop {
@@ -1960,28 +1970,22 @@ mod tests {
 
     #[test]
     fn save_base_name_strips_existing_suffix() {
-        assert_eq!(save_base_name(Path::new("card.st.00.png"), "st"), "card");
-        assert_eq!(save_base_name(Path::new("card.aicc.07.png"), "aicc"), "card");
+        assert_eq!(save_base_name(Path::new("card.st.00.png")), "card");
+        assert_eq!(save_base_name(Path::new("card.aicc.07.png")), "card");
         // Earlier iterations' separators are still stripped.
-        assert_eq!(save_base_name(Path::new("card_st_00.png"), "st"), "card");
-        assert_eq!(save_base_name(Path::new("card.st_00.png"), "st"), "card");
-        // The site's '.aicc' marker is stripped when saving an AICC card:
-        // 'Arisa.aicc.png' saves as 'Arisa.aicc.00.png'.
-        assert_eq!(save_base_name(Path::new("Arisa.aicc.png"), "aicc"), "Arisa");
-        // ...but kept when saving as ST.
-        assert_eq!(
-            save_base_name(Path::new("Arisa.aicc.png"), "st"),
-            "Arisa.aicc"
-        );
-        assert_eq!(save_base_name(Path::new("card.png"), "st"), "card");
-        assert_eq!(save_base_name(Path::new("card.png"), "aicc"), "card");
+        assert_eq!(save_base_name(Path::new("card_st_00.png")), "card");
+        assert_eq!(save_base_name(Path::new("card.st_00.png")), "card");
+        // The suffix of the *other* format is stripped too: converting
+        // 'Arisa.aicc.00.png' to ST offers 'Arisa.st.00.png'.
+        assert_eq!(save_base_name(Path::new("Arisa.aicc.00.png")), "Arisa");
+        // The site's '.aicc' marker is stripped as well:
+        // 'Arisa.aicc.png' saves as 'Arisa.aicc.00.png' (AICC) or
+        // 'Arisa.st.00.png' (ST).
+        assert_eq!(save_base_name(Path::new("Arisa.aicc.png")), "Arisa");
+        assert_eq!(save_base_name(Path::new("card.png")), "card");
         // A name that merely ends in digits is kept.
-        assert_eq!(save_base_name(Path::new("unit_42.png"), "st"), "unit_42");
-        // The other format's suffix is not stripped.
-        assert_eq!(
-            save_base_name(Path::new("card_st_00.png"), "aicc"),
-            "card_st_00"
-        );
+        assert_eq!(save_base_name(Path::new("unit_42.png")), "unit_42");
+        assert_eq!(save_base_name(Path::new("unit.st.png")), "unit");
     }
 
     #[test]
@@ -2014,6 +2018,12 @@ mod tests {
         assert_eq!(
             save_file_path(&aicc_src, "aicc"),
             dir.join("Arisa.aicc.01.png")
+        );
+
+        // Converting a saved AICC card to ST: only the basename is used.
+        assert_eq!(
+            save_file_path(&aicc_first, "st"),
+            dir.join("Arisa.st.00.png")
         );
 
         std::fs::remove_dir_all(&dir).ok();

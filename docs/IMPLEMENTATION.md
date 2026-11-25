@@ -284,6 +284,12 @@ chunk's current state (edits included) and replaces it as a raw
 override edit. Round-trip tests cover both directions plus the
 documented AICC->ST->AICC merge. Built as 2.0.11.
 
+Save-name fix (user report, built as 2.0.12): the base-name strip now
+recognises suffixes and markers of *both* formats regardless of the
+save type - converting 'Arisa.aicc.00.png' to ST offers
+'Arisa.st.00.png' instead of 'Arisa.aicc.00.st.00.png'. Only the
+plain basename survives; PLAN2.md updated.
+
 ## Stage 7 - New Character and polish
 
 - New Character ST / AICC: PNG required (own chara chunks stripped);
