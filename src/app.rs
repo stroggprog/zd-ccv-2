@@ -2273,7 +2273,9 @@ fn selectable_text(ui: &mut egui::Ui, text: &str) {
 /// A multiline edit box inside a vertically resizable container: the
 /// drag handle grows it, the width is fixed to the current panel
 /// width (and tracks panel resizes), and the default height matches
-/// the plain three-row edit box.
+/// the plain three-row edit box exactly (the container starts small
+/// and auto-expands to the edit box's natural height; the id salt is
+/// versioned so persisted sizes from older builds are discarded).
 fn resizable_multiline(
     ui: &mut egui::Ui,
     field_id: (&str, &str),
@@ -2286,12 +2288,12 @@ fn resizable_multiline(
         .desired_width(f32::INFINITY)
         .id_salt(egui::IdSalt::new(field_id));
     egui::Resize::default()
-        .id_salt(egui::IdSalt::new((field_id.0, field_id.1, "resize")))
+        .id_salt(egui::IdSalt::new(("edit2", field_id.0, field_id.1, "resize")))
         .resizable([false, true])
         .min_width(width)
         .max_width(width)
         .min_height(line_h)
-        .default_size([width, line_h * 3.0 + 10.0])
+        .default_size([width, line_h])
         .show(ui, |ui| ui.add(edit))
 }
 

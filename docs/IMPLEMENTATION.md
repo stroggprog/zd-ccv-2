@@ -377,3 +377,9 @@ matches the plain three-row edit box - and the width is pinned to
 the current right-panel width via min==max clamps, so horizontal
 dragging does nothing and the boxes track the panel when it is
 resized.
+
+Resize-box height fix (user report, built as 2.0.21): the stored
+sizes from 2.0.19 persisted in egui's saved state and the computed
+default overshot; the container now starts at one row and
+auto-expands to the edit box's exact natural height, and the
+container id is versioned so stale persisted sizes are discarded.
