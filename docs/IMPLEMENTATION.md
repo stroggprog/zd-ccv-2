@@ -192,6 +192,14 @@ of the redundant `Arisa.aicc_aicc_00.png`. `<name>` strips an existing
 site's trailing `.aicc` marker; the older `_`-separator form is still
 stripped on re-save. PLAN2.md updated accordingly.
 
+Naming revision (user request, built as 2.0.9): the format is now
+`<name>.<type>.<digits>.png` - digits get their own dot segment, so
+`Arisa.aicc.png` saves as `Arisa.aicc.00.png`. The `.aicc` infix stays
+intact so other programs recognising AICC cards by it keep working.
+Suffix stripping now tries `.` and `_` separators for both the tag
+and the digits segment; no other compatibility concerns per the user
+(test data only). PLAN2.md updated.
+
 ## Stage 5 - Load JSON, Load Image, lorebook loading
 
 - Load JSON: auto-detect V1/V2/V3/AICC card JSON and lorebook JSON;
