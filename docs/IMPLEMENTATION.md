@@ -342,3 +342,13 @@ new card now opens in Edit Fields mode immediately (PLAN2.md updated:
 in-memory edits are discarded when the new card is actually created
 (they used to leak into the new card's save via the shared edit map;
 cancelling the flow still preserves them).
+
+Dialog backend fix (user report, built as 2.0.16): the open dialogs
+(Open Files/Folder, Load JSON/Image, New Character image/JSON) were
+still going through rfd's default XDG desktop portal backend, which
+ignores starting folders. rfd now uses its GTK3 backend
+(`default-features = false, features = ["gtk3"]`), which honors
+`set_directory` (the save dialog remains the in-app egui one). Every
+open dialog starts in the last folder the user picked in, falling
+back to the current card's folder; picks are remembered for the next
+dialog.

@@ -187,6 +187,9 @@ struct Viewer {
     /// In-memory image of the displayed card when it is a new card
     /// (CardSource::New); None for file-backed cards.
     current_image: Option<Vec<u8>>,
+    /// Starting directory for file dialogs: the last folder the user
+    /// picked in, falling back to the current card's folder.
+    last_pick_dir: Option<PathBuf>,
     /// Pending new-card creation: image picked, awaiting the
     /// blank-vs-JSON choice.
     new_card_pending: Option<NewCardPending>,
@@ -252,6 +255,7 @@ impl Viewer {
             override_error: None,
             reject_modal: None,
             current_image: None,
+            last_pick_dir: None,
             new_card_pending: None,
             new_card_choice_open: false,
         };
@@ -313,6 +317,38 @@ impl Viewer {
     /// card (no file on disk; leaving it discards it - PLAN2.md).
     fn current_is_new(&self) -> bool {
         matches!(self.files.get(self.index), Some(CardSource::New(_)))
+    }
+
+    /// The current card's folder (file cards: the file's folder; new
+    /// cards: the base image's folder).
+    fn current_card_dir(&self) -> Option<PathBuf> {
+        match self.files.get(self.index) {
+            Some(CardSource::File(path)) => path.parent().map(|d| d.to_path_buf()),
+            Some(CardSource::New(new_card)) => {
+                new_card.image_path.parent().map(|d| d.to_path_buf())
+            }
+            None => None,
+        }
+    }
+
+    /// Starting directory for a file dialog: the last folder the user
+    /// picked in, falling back to the current card's folder.
+    fn dialog_dir(&self) -> Option<PathBuf> {
+        self.last_pick_dir
+            .clone()
+            .or_else(|| self.current_card_dir())
+    }
+
+    /// Remember the folder of a picked path for the next dialog.
+    fn remember_pick_dir(&mut self, path: &std::path::Path) {
+        let dir = if path.is_dir() {
+            path.to_path_buf()
+        } else {
+            path.parent()
+                .map(|d| d.to_path_buf())
+                .unwrap_or_else(|| path.to_path_buf())
+        };
+        self.last_pick_dir = Some(dir);
     }
 
     fn effective_dark(&self) -> bool {
@@ -390,13 +426,16 @@ impl Viewer {
     /// Edit > New Character ST / AICC: pick a base PNG, then choose
     /// blank vs. JSON (PLAN2.md).
     fn new_character_flow(&mut self, st: bool, ctx: &egui::Context) {
+        let start_dir = self.dialog_dir();
         let Some(path) = rfd::FileDialog::new()
             .set_title("Choose a base image for the new character")
+            .set_directory(start_dir.unwrap_or_else(|| PathBuf::from(".")))
             .add_filter("PNG images", &["png"])
             .pick_file()
         else {
             return;
         };
+        self.remember_pick_dir(&path);
         let image = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(e) => {
@@ -486,13 +525,16 @@ impl Viewer {
         let Some(_pending) = self.new_card_pending.clone() else {
             return;
         };
+        let start_dir = self.dialog_dir();
         let Some(path) = rfd::FileDialog::new()
             .set_title("Choose a card or lorebook JSON file")
+            .set_directory(start_dir.unwrap_or_else(|| PathBuf::from(".")))
             .add_filter("JSON files", &["json"])
             .pick_file()
         else {
             return; // dialog cancelled: the flow is aborted silently
         };
+        self.remember_pick_dir(&path);
         let abort = |viewer: &mut Self, message: String| {
             viewer.reject_modal = Some(message);
             viewer.new_card_pending = None;
@@ -933,13 +975,16 @@ impl Viewer {
 
     /// Edit > Load JSON: pick a JSON file (PLAN2.md, Load JSON).
     fn load_json_dialog(&mut self, ctx: &egui::Context) {
+        let start_dir = self.dialog_dir();
         let Some(path) = rfd::FileDialog::new()
             .set_title("Choose a card or lorebook JSON file")
+            .set_directory(start_dir.unwrap_or_else(|| PathBuf::from(".")))
             .add_filter("JSON files", &["json"])
             .pick_file()
         else {
             return;
         };
+        self.remember_pick_dir(&path);
         match std::fs::read_to_string(&path) {
             Ok(text) => self.load_json_text(&text, &path, ctx),
             Err(e) => {
@@ -1056,13 +1101,16 @@ impl Viewer {
     /// Image). Any PNG is accepted; it replaces the image in memory
     /// only, until Save.
     fn load_image_dialog(&mut self, ctx: &egui::Context) {
+        let start_dir = self.dialog_dir();
         let Some(path) = rfd::FileDialog::new()
             .set_title("Choose a replacement image")
+            .set_directory(start_dir.unwrap_or_else(|| PathBuf::from(".")))
             .add_filter("PNG images", &["png"])
             .pick_file()
         else {
             return;
         };
+        self.remember_pick_dir(&path);
         match std::fs::read(&path) {
             Ok(bytes) => {
                 if !crate::card::is_png_bytes(&bytes) {
@@ -1423,19 +1471,27 @@ impl eframe::App for Viewer {
         if let Some(kind) = self.pending_dialog.take() {
             match kind {
                 PendingDialog::Files => {
+                    let start_dir = self.dialog_dir();
                     if let Some(files) = rfd::FileDialog::new()
                         .set_title("Choose character card files")
+                        .set_directory(start_dir.unwrap_or_else(|| PathBuf::from(".")))
                         .add_filter("PNG character cards", &["png"])
                         .pick_files()
                     {
+                        if let Some(first) = files.first() {
+                            self.remember_pick_dir(first);
+                        }
                         self.set_files(crate::files::collect_png_files(&files));
                     }
                 }
                 PendingDialog::Folder => {
+                    let start_dir = self.dialog_dir();
                     if let Some(folder) = rfd::FileDialog::new()
                         .set_title("Choose a folder")
+                        .set_directory(start_dir.unwrap_or_else(|| PathBuf::from(".")))
                         .pick_folder()
                     {
+                        self.remember_pick_dir(&folder);
                         self.set_files(crate::files::folder_png_files(&folder));
                     }
                 }
@@ -2414,6 +2470,7 @@ mod tests {
             override_error: None,
             reject_modal: None,
             current_image: None,
+            last_pick_dir: None,
             new_card_pending: None,
             new_card_choice_open: false,
         };
@@ -2810,6 +2867,28 @@ mod tests {
             "after discarding, the quit must proceed (no re-confirmation loop)"
         );
         assert_eq!(viewer.files.len(), 1);
+
+        std::fs::remove_file(a).ok();
+    }
+
+    #[test]
+    fn dialog_start_dir_follows_picks_and_card() {
+        let a = temp_card("dird", "Alice", 5);
+        let mut viewer = make_viewer(vec![a.clone()]);
+        let card_dir = a.parent().unwrap().to_path_buf();
+
+        // Falls back to the current card's folder.
+        assert_eq!(viewer.dialog_dir(), Some(card_dir.clone()));
+
+        // A remembered pick wins.
+        let other = std::env::temp_dir();
+        viewer.remember_pick_dir(&other);
+        assert_eq!(viewer.dialog_dir(), Some(other));
+
+        // A new card's base image folder is the card folder.
+        viewer.last_pick_dir = None;
+        viewer.insert_new_card(blank_new_card(a.clone()));
+        assert_eq!(viewer.current_card_dir(), Some(card_dir));
 
         std::fs::remove_file(a).ok();
     }
