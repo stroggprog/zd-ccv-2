@@ -182,7 +182,15 @@ desktops; pointing it at the original or an existing file falls back
 to the incremented default per PLAN2.md. The OS close button (X) is
 now intercepted while the card is dirty via
 `ViewportCommand::CancelClose` and routed into the same
-unsaved-changes confirmation as the Quit menu item.
+unsaved-changes confirmation as the Quit menu item. Built as 2.0.7.
+
+Save-naming change (user request, built as 2.0.8): the format is now
+`<name>.<type>_NN.png` (dot separator) so AICC names stay in the
+site's style - `Arisa.aicc.png` saves as `Arisa.aicc_00.png` instead
+of the redundant `Arisa.aicc_aicc_00.png`. `<name>` strips an existing
+`<type>_<digits>` suffix in either separator and, for AICC saves, the
+site's trailing `.aicc` marker; the older `_`-separator form is still
+stripped on re-save. PLAN2.md updated accordingly.
 
 ## Stage 5 - Load JSON, Load Image, lorebook loading
 

@@ -61,9 +61,9 @@ When saving an edited JSON chunk, keep all image chunks, metadata, and character
 - If the data is in AICC format:
   - save as an AICC card
   - offer to also save as a SillyTavern, and if so, create an STv3 chunk and copy the data to it, folding the data into the correct fields as per the spec below.
-- An edited file should be saved with <name>_<type>_00.png where <name> is the base name of the file, <type> is either 'st' for SillyTavern format cards or 'aicc' for AICC format cards, and the final digits are incremented if the file already exists. The user should be given the option to edit the filename. The default location should be in the same folder as the original.
-  - <name> is derived from the basename after filtering out any existing <type>_<digits>
-- New files should be named in the format <name>_<type>_<digits>.png where digits start at '00' and incremented as appropriate, and the name is provided by the user.
+- An edited file should be saved with <name>.<type>_NN.png where <name> is the base name of the file, <type> is either 'st' for SillyTavern format cards or 'aicc' for AICC format cards, and the final digits are incremented if the file already exists. The user should be given the option to edit the filename. The default location should be in the same folder as the original. The dot separator keeps AICC names in the site's style: the site appends '.aicc.png', so 'Arisa.aicc.png' saves as 'Arisa.aicc_00.png'.
+  - <name> is derived from the basename after removing any existing <type>_<digits> suffix (either separator, so re-saves don't pile up suffixes) and, when saving an AICC card, a trailing '.aicc' marker left by the site ('Arisa.aicc' -> 'Arisa')
+- New files should be named in the format <name>.<type>_<digits>.png where digits start at '00' and incremented as appropriate, and the name is provided by the user.
 - An ST card should only have ST chunks in it
 - An AICC should only have AICC chunks in it
 - If the user created an alternate chunk (i.e. card was ST and user created AICC chunk or vice versa) they can save both chunks to a JSON file when exporting the character JSON data (give them the choice, ST, AICC, Both)
