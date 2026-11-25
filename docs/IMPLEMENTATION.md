@@ -62,6 +62,8 @@ for the Stage 2 parser and Stage 3 viewer rather than reinvented.
 
 ## Stage 2 - Card model and parser (no GUI dependencies)
 
+Status: complete
+
 - `src/card.rs`: PNG signature check, chunk walk, `tEXt`/`iTXt`/`zTXt`
   collection for `chara`/`ccv3` keywords (case-insensitive), base64 +
   JSON decode, undecodable chunks kept as warnings.
@@ -72,6 +74,16 @@ for the Stage 2 parser and Stage 3 viewer rather than reinvented.
 - Unit tests against `samples/` (ccv2, mix, rin sample sets),
   including a parse-serialize-compare harness for round-trip checking
   of card data. The Stage 4 PNG writer plugs into this harness.
+
+Built notes: `src/card.rs` was ported verbatim from the original
+zd-ccv (github.com/stroggprog/zd-ccv, 1450 lines) rather than
+rewritten - it is the proven GUI-free parser with 22 unit tests
+covering chunk walking, precedence, duplicates, V1 normalization,
+zTXt inflation, AICC mapping, and all three export functions, plus
+full sweeps over the sample folders. Added dependencies:
+serde_json, base64, flate2. Wired into the binary with
+`#[allow(dead_code)]` until the Stage 3 viewer starts using it.
+All 27 tests pass (22 parser + 5 from Stage 1). Built as 2.0.3.
 
 ## Stage 3 - Viewer complete (v1 feature parity)
 

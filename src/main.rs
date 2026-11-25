@@ -1,4 +1,8 @@
 mod app;
+// The card parser is GUI-free and lands with its tests in Stage 2;
+// the viewer UI starts using it in Stage 3.
+#[allow(dead_code)]
+mod card;
 mod files;
 mod version;
 
