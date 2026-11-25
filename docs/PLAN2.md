@@ -89,6 +89,7 @@ When saving an edited JSON chunk, keep all image chunks, metadata, and character
 - Creating a new character requires a PNG.
   - Any PNG accepted. If it is a valid card, it's chara chunks should be stripped.
   - the user can choose whether to start with a blank STv3 chunk, a blank AICC chunk, or load a JSON from disk
+  - the new card opens in Edit Fields mode immediately (a blank card is invalid until edited)
 
 
 ## Folding AICC fields into STv3 mapping

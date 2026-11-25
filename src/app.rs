@@ -554,8 +554,14 @@ impl Viewer {
     /// Build the new card and insert it into the list directly after
     /// the current entry (taking the slot of a discarded unsaved new
     /// card), then make it the displayed card (PLAN2.md, New
-    /// Character).
+    /// Character). The previous card's in-memory state is discarded,
+    /// and the new card opens in Edit Fields mode immediately - a blank
+    /// card is invalid until edited.
     fn finish_new_card(&mut self, pending: NewCardPending, loaded: Option<LoadedChunk>) {
+        // The previous card's in-memory state is discarded (the
+        // confirmation already covered it; cancelling the flow in the
+        // choice modal keeps it).
+        self.discard_all();
         let (mut raw, spec) = if pending.st {
             (crate::convert::blank_st_raw(), crate::card::SpecVersion::V3)
         } else {
@@ -652,6 +658,9 @@ impl Viewer {
             }
         }
         self.status = Some(("New character created (unsaved)".into(), false));
+        // A blank card is invalid until edited: open in Edit Fields
+        // mode immediately.
+        self.edit_mode = true;
     }
 
     /// Insert a new card into the list directly after the current
@@ -2758,6 +2767,31 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn new_card_opens_in_edit_fields_mode() {
+        let a = temp_card("nce", "Alice", 5);
+        let mut viewer = make_viewer(vec![a.clone()]);
+        viewer.finish_new_card(
+            NewCardPending {
+                image: test_png_image(),
+                image_path: a.clone(),
+                st: true,
+            },
+            None,
+        );
+        assert!(
+            viewer.edit_mode,
+            "a blank new card must be editable immediately"
+        );
+        assert!(viewer.current_is_new());
+        assert_eq!(viewer.index, 1);
+        assert_eq!(viewer.files.len(), 2);
+        // The previous card's edits do not leak into the new card.
+        assert!(viewer.edits.is_empty());
+
+        std::fs::remove_file(a).ok();
     }
 
     #[test]

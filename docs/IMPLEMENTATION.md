@@ -335,3 +335,10 @@ the close interception (the new card kept the dirty flag), so the
 program could not be exited. perform(Quit) now removes the unsaved
 new card first, like stepping away does; a regression test pins the
 no-re-confirmation-loop behaviour.
+
+New-card flow fix (user report, built as 2.0.15): a freshly created
+new card now opens in Edit Fields mode immediately (PLAN2.md updated:
+"a blank card is invalid until edited"), and the previous card's
+in-memory edits are discarded when the new card is actually created
+(they used to leak into the new card's save via the shared edit map;
+cancelling the flow still preserves them).
