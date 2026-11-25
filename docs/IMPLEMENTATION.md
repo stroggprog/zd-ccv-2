@@ -48,7 +48,17 @@ Built notes: eframe 0.37 / egui 0.37 bring a new API surface
 opt-in feature). `--version` uses the compile-time Cargo.toml version,
 kept aligned with `version.rs` by the sync test. Dialogs run on a
 background thread so the UI never blocks. Stage 1 shows the loaded
-file list; portrait/data panels arrive in Stage 3. Built as 2.0.1.
+file list; portrait/data panels arrive in Stage 3. Built as 2.0.2.
+
+Corrections after manual testing (user report): the original program
+does **not** recurse into subfolders - folders contribute only their
+direct `.png` entries; PLAN.md's "scanned recursively" wording was
+wrong and has been corrected. A `folder_scan_is_not_recursive` test
+guards it. System-theme fallback also matched to the original
+(undetectable -> dark). The Stage 1 central file list is a placeholder
+that Stage 3 replaces with the portrait/data panel layout; the
+original `src/main.rs` (github.com/stroggprog/zd-ccv) will be ported
+for the Stage 2 parser and Stage 3 viewer rather than reinvented.
 
 ## Stage 2 - Card model and parser (no GUI dependencies)
 

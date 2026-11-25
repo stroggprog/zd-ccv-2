@@ -91,9 +91,12 @@ pub struct ZdCcvApp {
 
 impl ZdCcvApp {
     pub fn new(cli: Cli, cc: &eframe::CreationContext<'_>) -> Self {
-        let system_is_dark = dark_light::detect()
-            .map(|mode| mode == dark_light::Mode::Dark)
-            .unwrap_or(false);
+        // Match the original: Dark when detectable, default to dark when
+        // unspecified or undetectable.
+        let system_is_dark = match dark_light::detect() {
+            Ok(dark_light::Mode::Light) => false,
+            _ => true,
+        };
         let theme: Theme = cc
             .storage
             .and_then(|storage| eframe::get_value(storage, THEME_KEY))

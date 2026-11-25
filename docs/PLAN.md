@@ -59,10 +59,10 @@ Parsing rules:
 
 - Only PNG files are loaded. The application accepts any number of files
   and/or folders on the command line; a file is considered only if its
-  extension is `.png` (case-insensitive), and folders are scanned
-  recursively for `.png` files. Files with any other extension (`.webp`,
-  `.json`, etc.) are ignored, whether passed explicitly or found in a
-  folder.
+  extension is `.png` (case-insensitive), and folders contribute only
+  their direct `.png` entries (subfolders are not traversed). Files with
+  any other extension (`.webp`, `.json`, etc.) are ignored, whether
+  passed explicitly or found in a folder.
 - With no arguments, the application opens a native folder picker.
 - The menu bar provides File > Open Files... (multi-select, filtered to
   PNG), File > Open Folder..., File > About, and File > Quit. Dialog selections replace

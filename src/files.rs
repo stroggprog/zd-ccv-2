@@ -1,18 +1,34 @@
 //! Collecting the list of PNG files to display (PLAN.md, Input handling).
+//!
+//! Matches the original zd-ccv behavior: folders contribute only their
+//! own direct `.png` entries; subfolders are not traversed.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Collects PNG files from the given inputs. A file is considered only
-/// if its extension is `.png` (case-insensitive); folders are scanned
-/// recursively for `.png` files. Files with any other extension are
-/// ignored. The result is sorted and de-duplicated for a stable order.
+/// if its extension is `.png` (case-insensitive). Folders contribute
+/// only their direct `.png` entries; subfolders are not traversed.
+/// Files with any other extension are ignored. The result is sorted and
+/// de-duplicated for a stable order.
 pub fn collect_png_files(inputs: &[PathBuf]) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for input in inputs {
         if input.is_dir() {
-            collect_dir(input, &mut files);
-        } else if is_png(input) {
+            let entries = match fs::read_dir(input) {
+                Ok(entries) => entries,
+                Err(e) => {
+                    eprintln!("could not read folder {}: {e}", input.display());
+                    continue;
+                }
+            };
+            for entry in entries.flatten() {
+                let child = entry.path();
+                if child.is_file() && is_png(&child) {
+                    files.push(child);
+                }
+            }
+        } else if input.is_file() && is_png(input) {
             files.push(input.clone());
         }
     }
@@ -23,25 +39,7 @@ pub fn collect_png_files(inputs: &[PathBuf]) -> Vec<PathBuf> {
 
 /// Collects the PNG files of a folder chosen in the folder picker.
 pub fn folder_png_files(folder: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    collect_dir(folder, &mut files);
-    files.sort();
-    files.dedup();
-    files
-}
-
-fn collect_dir(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_dir(&path, out);
-        } else if is_png(&path) {
-            out.push(path);
-        }
-    }
+    collect_png_files(std::slice::from_ref(&folder.to_path_buf()))
 }
 
 fn is_png(path: &Path) -> bool {
@@ -60,16 +58,41 @@ mod tests {
 
     #[test]
     fn png_files_kept_other_extensions_ignored() {
-        let inputs = p(&["samples/Arisa.aicc.png", "README.md", "docs/PLAN.md"]);
+        let inputs = p(&["samples/mix/Arisa.aicc.png", "README.md", "docs/PLAN.md"]);
         let files = collect_png_files(&inputs);
-        assert_eq!(files, p(&["samples/Arisa.aicc.png"]));
+        assert_eq!(files, p(&["samples/mix/Arisa.aicc.png"]));
     }
 
     #[test]
-    fn samples_folder_scanned_recursively() {
-        let files = collect_png_files(&p(&["samples"]));
-        assert!(files.len() >= 5, "expected the sample cards, got {files:?}");
+    fn samples_folder_direct_entries_only() {
+        let files = collect_png_files(&p(&["samples/rin"]));
+        assert!(files.len() >= 4, "expected the sample cards, got {files:?}");
+        // Non-recursive: every hit is a direct child, and the .md file is
+        // ignored.
+        assert!(files
+            .iter()
+            .all(|f| f.parent() == Some(Path::new("samples/rin"))));
         assert!(files.iter().all(|f| is_png(f)));
+    }
+
+    #[test]
+    fn folder_scan_is_not_recursive() {
+        let root =
+            std::env::temp_dir().join(format!("zd-ccv-scan-{}", std::process::id()));
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(root.join("top.png"), b"png").unwrap();
+        std::fs::write(sub.join("nested.png"), b"png").unwrap();
+        std::fs::write(root.join("other.webp"), b"RIFF").unwrap();
+
+        let files = collect_png_files(std::slice::from_ref(&root));
+        assert_eq!(
+            files,
+            vec![root.join("top.png")],
+            "only direct .png entries of the folder are loaded"
+        );
+
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
