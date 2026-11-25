@@ -2299,29 +2299,34 @@ fn editable_field(
             }
             EditKind::Multi => {
                 let mut s = edit::get_string(data, field.pointer);
-                if ui
-                    .add(
-                        egui::TextEdit::multiline(&mut s)
-                            .desired_rows(3)
-                            .id_salt(egui::IdSalt::new((group, field.pointer))),
-                    )
-                    .changed()
-                {
+                let edit = egui::TextEdit::multiline(&mut s)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY)
+                    .id_salt(egui::IdSalt::new((group, field.pointer)));
+                // Vertically resizable: the drag handle grows the box;
+                // before the first drag it auto-sizes to the content.
+                let response = egui::Resize::default()
+                    .id_salt(egui::IdSalt::new((group, field.pointer, "resize")))
+                    .resizable([false, true])
+                    .show(ui, |ui| ui.add(edit));
+                if response.changed() {
                     edit::set_string(data, field.pointer, &s);
                     changed = true;
                 }
             }
             EditKind::StList => {
-                // One box, items separated by blank lines (PLAN2.md).
+                // One box, items separated by blank lines (PLAN2.md),
+                // vertically resizable like the multiline fields.
                 let mut text = edit::st_list_to_text(&edit::get_list(data, field.pointer));
-                if ui
-                    .add(
-                        egui::TextEdit::multiline(&mut text)
-                            .desired_rows(3)
-                            .id_salt(egui::IdSalt::new((group, field.pointer))),
-                    )
-                    .changed()
-                {
+                let edit = egui::TextEdit::multiline(&mut text)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY)
+                    .id_salt(egui::IdSalt::new((group, field.pointer)));
+                let response = egui::Resize::default()
+                    .id_salt(egui::IdSalt::new((group, field.pointer, "resize")))
+                    .resizable([false, true])
+                    .show(ui, |ui| ui.add(edit));
+                if response.changed() {
                     edit::set_list(data, field.pointer, edit::st_list_from_text(&text));
                     changed = true;
                 }

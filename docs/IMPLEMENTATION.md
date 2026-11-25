@@ -364,3 +364,9 @@ install.sh updated.
 Help menu extension (user request, built as 2.0.18): "STv3 format"
 opens the SillyTavern Character Card V3 spec in the browser
 (PLAN.md updated).
+
+Resizable multiline fields (user request, built as 2.0.19): the
+multiline edit boxes and the ST blank-line list box in Edit Fields
+mode are wrapped in a vertically resizable egui::Resize container -
+dragging the handle grows the box (persisted per field); before the
+first drag it auto-sizes to the content.
