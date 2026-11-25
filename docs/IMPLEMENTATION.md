@@ -292,6 +292,8 @@ plain basename survives; PLAN2.md updated.
 
 ## Stage 7 - New Character and polish
 
+Status: complete
+
 - New Character ST / AICC: PNG required (own chara chunks stripped);
   start from a blank STv3 chunk, a blank AICC chunk, or a JSON load;
   inserted directly after the current file, current file unloaded
@@ -302,3 +304,27 @@ plain basename survives; PLAN2.md updated.
   conventions, tab through fields, ctrl-left/ctrl-right card
   navigation).
 - Final v2.0.0 build-bump commit.
+
+Built notes: the card list became `Vec<CardSource>` (`File(path)` /
+`New(NewCard)` carrying the in-memory card plus its base image and
+the image's folder). New Character flow: menu item -> PNG picker
+(validated) -> in-app modal "Blank or Load JSON?" -> blank
+STv3/AICC chunk (blank builders in convert.rs) or a loaded card JSON
+(replacing the blank chunk) or a lorebook JSON (filling the blank
+chunk's book); the new card is inserted directly after the current
+entry (replacing a discarded unsaved new card in its slot), the
+selection advances, and the toolbar shows "<name> (unsaved)". The
+new card is dirty immediately (Save File/Restore appear per
+PLAN2.md); leaving it by any discarding action removes it from the
+list after the confirmation (step targets shift accordingly);
+saving it turns the entry into a file entry and reloads the saved
+file. Save for new cards has no source file: the save is built
+around the base image via write_card_onto_image; the filename
+defaults to `<character name>.<type>.00.png` in the base image's
+folder (empty name -> user types one). Restore of a new card returns
+to the just-created state (the pristine card is kept in the list
+entry). Keyboard: ctrl+left/ctrl-right card navigation per PLAN2.md
+(field tabbing is egui's built-in focus order). Every edit action
+reports to the status bar. Tests: blank builders, new-card
+insertion/selection, discard-on-step in both directions, and
+save-turns-into-file-entry end to end. Built as 2.0.13.

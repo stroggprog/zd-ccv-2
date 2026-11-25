@@ -292,6 +292,42 @@ fn blank_aicc_data() -> Value {
     })
 }
 
+/// A blank SillyTavern card as full JSON (`chara_card_v3`), all fields
+/// blank and ready for editing (PLAN2.md, New Character ST).
+pub fn blank_st_raw() -> Value {
+    json!({
+        "spec": "chara_card_v3",
+        "spec_version": "3.0",
+        "data": {
+            "name": "",
+            "description": "",
+            "personality": "",
+            "scenario": "",
+            "first_mes": "",
+            "alternate_greetings": [],
+            "mes_example": "",
+            "creator_notes": "",
+            "system_prompt": "",
+            "post_history_instructions": "",
+            "tags": [],
+            "creator": "",
+            "character_version": "",
+            "extensions": {}
+        }
+    })
+}
+
+/// A blank AICC card as full JSON (`aicc_card`), fresh UUID, all
+/// fields blank and ready for editing (PLAN2.md, New Character AICC).
+pub fn blank_aicc_raw() -> Value {
+    json!({
+        "spec": "aicc_card",
+        "spec_version": "1.0",
+        "id": uuid::Uuid::new_v4().to_string(),
+        "data": blank_aicc_data(),
+    })
+}
+
 /// Split an ST `mes_example` string into one item per `<START>` block.
 fn split_mes_example(text: &str) -> Vec<String> {
     text.split("<START>")

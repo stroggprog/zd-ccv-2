@@ -78,6 +78,45 @@ enum PendingAction {
     /// Edit > Load Image: replaces the image (discarding only a
     /// previous image replacement).
     LoadImage,
+    /// Edit > New Character ST / AICC: creates a new card, discarding
+    /// an unsaved new card in its place (PLAN2.md, unrecoverable-data
+    /// confirmation).
+    NewCharacterSt,
+    NewCharacterAicc,
+}
+
+/// A card file on disk; unloaded when left, reloaded on return
+/// (unsaved edits are lost, per PLAN2.md).
+struct NewCard {
+    /// The in-memory card (one payload, blank or loaded from JSON).
+    card: crate::card::CardFile,
+    /// The base image the card is built around; its own card chunks
+    /// are stripped on save.
+    image: Vec<u8>,
+    /// Where the image came from: the default save folder.
+    image_path: std::path::PathBuf,
+}
+
+/// One entry of the card list (PLAN2.md): a file on disk, or a new
+/// card created in the app that has no file yet.
+enum CardSource {
+    File(PathBuf),
+    New(NewCard),
+}
+
+/// Character data loaded for a new card: either a full card JSON
+/// (replacing the blank chunk) or a lorebook (filling the blank
+/// chunk's book).
+enum LoadedChunk {
+    Card {
+        raw: serde_json::Value,
+        spec: crate::card::SpecVersion,
+        data: Option<serde_json::Value>,
+    },
+    Lorebook {
+        name: Option<String>,
+        entries: Vec<serde_json::Value>,
+    },
 }
 
 /// The in-app "Save File" dialog (PLAN2.md: the user can edit the
@@ -97,7 +136,7 @@ struct SaveDialog {
 const SCROLL_PIN_FRAMES: u8 = 30;
 
 struct Viewer {
-    files: Vec<PathBuf>,
+    files: Vec<CardSource>,
     index: usize,
     card: Option<CardFile>,
     textures: HashMap<PathBuf, egui::TextureHandle>,
@@ -145,6 +184,33 @@ struct Viewer {
     override_error: Option<String>,
     /// Message shown in a rejection modal (invalid Load JSON input).
     reject_modal: Option<String>,
+    /// In-memory image of the displayed card when it is a new card
+    /// (CardSource::New); None for file-backed cards.
+    current_image: Option<Vec<u8>>,
+    /// Pending new-card creation: image picked, awaiting the
+    /// blank-vs-JSON choice.
+    new_card_pending: Option<NewCardPending>,
+    /// Whether the new-card choice modal is open.
+    new_card_choice_open: bool,
+}
+
+/// A new-card creation in progress: the base image is picked, the
+/// chunk kind (ST/AICC) chosen in the menu; the blank-vs-JSON choice
+/// is pending.
+struct NewCardPending {
+    image: Vec<u8>,
+    image_path: std::path::PathBuf,
+    st: bool,
+}
+
+impl Clone for NewCardPending {
+    fn clone(&self) -> Self {
+        NewCardPending {
+            image: self.image.clone(),
+            image_path: self.image_path.clone(),
+            st: self.st,
+        }
+    }
 }
 
 impl Viewer {
@@ -157,7 +223,7 @@ impl Viewer {
         let system_dark = detect_system_dark();
 
         let mut viewer = Viewer {
-            files,
+            files: files.into_iter().map(CardSource::File).collect(),
             index: 0,
             card: None,
             textures: HashMap::new(),
@@ -185,13 +251,27 @@ impl Viewer {
             override_texture: None,
             override_error: None,
             reject_modal: None,
+            current_image: None,
+            new_card_pending: None,
+            new_card_choice_open: false,
         };
         viewer.reload_card();
         viewer
     }
 
     fn reload_card(&mut self) {
-        self.card = self.files.get(self.index).map(|p| crate::card::load(p));
+        let (card, current_image) = match self.files.get(self.index) {
+            Some(CardSource::File(path)) => (Some(crate::card::load(path)), None),
+            Some(CardSource::New(new_card)) => {
+                (Some(new_card.card.clone()), Some(new_card.image.clone()))
+            }
+            None => (None, None),
+        };
+        self.card = card;
+        self.current_image = current_image;
+        // The in-memory image (if any) needs re-decoding.
+        self.override_texture = None;
+        self.override_error = None;
         self.zoom = 1.0;
         self.pan = Vec2::ZERO;
         self.display_chunk = 0;
@@ -201,17 +281,38 @@ impl Viewer {
 
     fn set_files(&mut self, mut files: Vec<PathBuf>) {
         files.sort();
-        self.files = files;
+        self.files = files.into_iter().map(CardSource::File).collect();
         self.index = 0;
         self.reload_card();
     }
 
     fn file_name(&self) -> String {
-        self.files
-            .get(self.index)
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "no card loaded".into())
+        match self.files.get(self.index) {
+            Some(CardSource::File(path)) => path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "no card loaded".into()),
+            Some(CardSource::New(new_card)) => {
+                let name = new_card
+                    .card
+                    .payloads
+                    .first()
+                    .and_then(|p| p.data.get("name").and_then(|n| n.as_str()))
+                    .unwrap_or("");
+                if name.is_empty() {
+                    "new character (unsaved)".into()
+                } else {
+                    format!("{name} (unsaved)")
+                }
+            }
+            None => "no card loaded".into(),
+        }
+    }
+
+    /// Whether the currently displayed card is a new, not-yet-saved
+    /// card (no file on disk; leaving it discards it - PLAN2.md).
+    fn current_is_new(&self) -> bool {
+        matches!(self.files.get(self.index), Some(CardSource::New(_)))
     }
 
     fn effective_dark(&self) -> bool {
@@ -235,10 +336,12 @@ impl Viewer {
     }
 
     /// Whether the displayed card has unsaved changes (PLAN2.md, State
-    /// model / UX plumbing): edited chunks plus a pending image
-    /// replacement.
+    /// model / UX plumbing): edited chunks, a pending image
+    /// replacement, or an unsaved new card (which is savable as soon
+    /// as it is created - PLAN2.md: the Save File button appears when a
+    /// new one is created).
     fn dirty(&self) -> bool {
-        !self.edits.is_empty() || self.image_override.is_some()
+        !self.edits.is_empty() || self.image_override.is_some() || self.current_is_new()
     }
 
     /// Discard unsaved changes and return to the original card data:
@@ -267,7 +370,303 @@ impl Viewer {
         self.image_override = None;
         self.override_texture = None;
         self.override_error = None;
+        self.current_image = None;
         self.edit_mode = false;
+    }
+
+    /// Remove the current entry when it is an unsaved new card (it is
+    /// being left, so it is discarded - PLAN2.md). Returns whether an
+    /// entry was removed; the index then points at the slot the
+    /// discarded card occupied.
+    fn remove_current_if_new(&mut self) -> bool {
+        if self.current_is_new() && self.index < self.files.len() {
+            self.files.remove(self.index);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Edit > New Character ST / AICC: pick a base PNG, then choose
+    /// blank vs. JSON (PLAN2.md).
+    fn new_character_flow(&mut self, st: bool, ctx: &egui::Context) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Choose a base image for the new character")
+            .add_filter("PNG images", &["png"])
+            .pick_file()
+        else {
+            return;
+        };
+        let image = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.reject_modal =
+                    Some(format!("Could not read {}: {e}", path.display()));
+                return;
+            }
+        };
+        if !crate::card::is_png_bytes(&image) {
+            self.reject_modal =
+                Some(format!("{} is not a valid PNG file", path.display()));
+            return;
+        }
+        self.new_card_pending = Some(NewCardPending { image, image_path: path, st });
+        self.new_card_choice_open = true;
+        ctx.request_repaint();
+    }
+
+    /// The blank-vs-JSON choice modal of the new-card flow.
+    fn new_card_choice_modal(&mut self, ui: &mut egui::Ui) {
+        if !self.new_card_choice_open || self.new_card_pending.is_none() {
+            return;
+        }
+        enum Choice {
+            Blank,
+            Cancel,
+        }
+        let mut choice: Option<Choice> = None;
+        let mut load_json = false;
+        let response = egui::Modal::new(ui.make_persistent_id("new_card_choice")).show(
+            ui.ctx(),
+            |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(4.0);
+                    ui.strong("New character");
+                    ui.label(
+                        "Start with a blank chunk, or load character data from a JSON file?",
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Blank").clicked() {
+                            choice = Some(Choice::Blank);
+                            ui.close();
+                        }
+                        if ui.button("Load JSON...").clicked() {
+                            load_json = true;
+                            ui.close();
+                        }
+                        if ui.button("Cancel").clicked() {
+                            choice = Some(Choice::Cancel);
+                            ui.close();
+                        }
+                    });
+                    ui.add_space(4.0);
+                });
+            },
+        );
+        // Escape or click outside cancels the flow.
+        if choice.is_none() && !load_json && response.should_close() {
+            choice = Some(Choice::Cancel);
+        }
+        match choice {
+            Some(Choice::Blank) => {
+                if let Some(pending) = self.new_card_pending.take() {
+                    self.new_card_choice_open = false;
+                    self.finish_new_card(pending, None);
+                }
+            }
+            Some(Choice::Cancel) => {
+                self.new_card_pending = None;
+                self.new_card_choice_open = false;
+            }
+            None => {
+                if load_json {
+                    self.load_json_for_new_card(ui);
+                }
+            }
+        }
+        ui.ctx().request_repaint();
+    }
+
+    /// Load a JSON file for the pending new card. On success the new
+    /// card is built from the loaded card JSON (or a blank chunk plus
+    /// the loaded lorebook); on failure the flow is aborted with the
+    /// rejection modal.
+    fn load_json_for_new_card(&mut self, ui: &mut egui::Ui) {
+        let Some(_pending) = self.new_card_pending.clone() else {
+            return;
+        };
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Choose a card or lorebook JSON file")
+            .add_filter("JSON files", &["json"])
+            .pick_file()
+        else {
+            return; // dialog cancelled: the flow is aborted silently
+        };
+        let abort = |viewer: &mut Self, message: String| {
+            viewer.reject_modal = Some(message);
+            viewer.new_card_pending = None;
+            viewer.new_card_choice_open = false;
+        };
+        let finish = |viewer: &mut Self, loaded: LoadedChunk| {
+            if let Some(pending) = viewer.new_card_pending.take() {
+                viewer.new_card_choice_open = false;
+                viewer.finish_new_card(pending, Some(loaded));
+            }
+        };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) => {
+                abort(self, format!("Could not read {}: {e}", path.display()));
+                return;
+            }
+        };
+        let value: serde_json::Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(e) => {
+                abort(
+                    self,
+                    format!("{} is not valid JSON: {e}", path.display()),
+                );
+                return;
+            }
+        };
+        match edit::classify_loaded_json(&value) {
+            edit::LoadedJson::Card(raw, spec, data) => {
+                finish(
+                    self,
+                    LoadedChunk::Card {
+                        raw,
+                        spec,
+                        data: Some(data),
+                    },
+                );
+            }
+            edit::LoadedJson::Lorebook(name, entries) => {
+                finish(
+                    self,
+                    LoadedChunk::Lorebook {
+                        name,
+                        entries,
+                    },
+                );
+            }
+            edit::LoadedJson::Invalid(reason) => {
+                abort(
+                    self,
+                    format!("Could not load {}: {reason}", path.display()),
+                );
+            }
+        }
+        ui.ctx().request_repaint();
+    }
+
+    /// Build the new card and insert it into the list directly after
+    /// the current entry (taking the slot of a discarded unsaved new
+    /// card), then make it the displayed card (PLAN2.md, New
+    /// Character).
+    fn finish_new_card(&mut self, pending: NewCardPending, loaded: Option<LoadedChunk>) {
+        let (mut raw, spec) = if pending.st {
+            (crate::convert::blank_st_raw(), crate::card::SpecVersion::V3)
+        } else {
+            (
+                crate::convert::blank_aicc_raw(),
+                crate::card::SpecVersion::Aicc,
+            )
+        };
+        match loaded {
+            Some(LoadedChunk::Card { raw: loaded_raw, spec: loaded_spec, data }) => {
+                raw = loaded_raw;
+                let data = data.unwrap_or_else(|| {
+                    raw.get("data").cloned().unwrap_or(serde_json::json!({}))
+                });
+                raw["data"] = data.clone();
+                let kind = match loaded_spec {
+                    crate::card::SpecVersion::V3 => crate::card::PayloadKind::Ccv3,
+                    _ => crate::card::PayloadKind::Chara,
+                };
+                let payload = crate::card::CardPayload {
+                    kind,
+                    spec: loaded_spec,
+                    data,
+                    raw: raw.clone(),
+                    chunk_index: 0,
+                    chunk_total: 1,
+                };
+                let card = crate::card::CardFile {
+                    path: pending.image_path.clone(),
+                    warnings: Vec::new(),
+                    payloads: vec![payload],
+                };
+                self.insert_new_card(NewCard {
+                    card,
+                    image: pending.image,
+                    image_path: pending.image_path,
+                });
+            }
+            Some(LoadedChunk::Lorebook { name, entries }) => {
+                let mut data = raw.get("data").cloned().unwrap_or(serde_json::json!({}));
+                if !edit::apply_lorebook(&mut data, spec, name.as_deref(), entries) {
+                    self.reject_modal =
+                        Some("the lorebook could not be applied".into());
+                    return;
+                }
+                raw["data"] = data.clone();
+                let kind = match spec {
+                    crate::card::SpecVersion::V3 => crate::card::PayloadKind::Ccv3,
+                    _ => crate::card::PayloadKind::Chara,
+                };
+                let payload = crate::card::CardPayload {
+                    kind,
+                    spec,
+                    data,
+                    raw: raw.clone(),
+                    chunk_index: 0,
+                    chunk_total: 1,
+                };
+                let card = crate::card::CardFile {
+                    path: pending.image_path.clone(),
+                    warnings: Vec::new(),
+                    payloads: vec![payload],
+                };
+                self.insert_new_card(NewCard {
+                    card,
+                    image: pending.image,
+                    image_path: pending.image_path,
+                });
+            }
+            None => {
+                let data = raw.get("data").cloned().unwrap_or(serde_json::json!({}));
+                let kind = match spec {
+                    crate::card::SpecVersion::V3 => crate::card::PayloadKind::Ccv3,
+                    _ => crate::card::PayloadKind::Chara,
+                };
+                let payload = crate::card::CardPayload {
+                    kind,
+                    spec,
+                    data,
+                    raw: raw.clone(),
+                    chunk_index: 0,
+                    chunk_total: 1,
+                };
+                let card = crate::card::CardFile {
+                    path: pending.image_path.clone(),
+                    warnings: Vec::new(),
+                    payloads: vec![payload],
+                };
+                self.insert_new_card(NewCard {
+                    card,
+                    image: pending.image,
+                    image_path: pending.image_path,
+                });
+            }
+        }
+        self.status = Some(("New character created (unsaved)".into(), false));
+    }
+
+    /// Insert a new card into the list directly after the current
+    /// entry (taking the slot of a discarded unsaved new card) and
+    /// select it.
+    fn insert_new_card(&mut self, new_card: NewCard) {
+        let replaced = self.remove_current_if_new();
+        let pos = if replaced {
+            self.index
+        } else {
+            (self.index + 1).min(self.files.len())
+        };
+        self.files.insert(pos, CardSource::New(new_card));
+        self.index = pos;
+        self.reload_card();
     }
 
     /// Convert the displayed chunk to the other format (PLAN2.md:
@@ -322,7 +721,7 @@ impl Viewer {
         let Some(card) = self.card.as_ref() else {
             return;
         };
-        if self.edits.is_empty() {
+        if !self.dirty() {
             return;
         }
         // Type tag from the displayed chunk's spec: `aicc` for AICC
@@ -331,7 +730,29 @@ impl Viewer {
         let spec = card.payloads[idx].spec;
         let tag = if spec == crate::card::SpecVersion::Aicc { "aicc" } else { "st" };
 
-        let default_path = crate::card::save_file_path(&card.path, tag);
+        // A new card has no source basename: the name is provided by
+        // the user (PLAN2.md), prefilled with the character name in the
+        // base image's folder.
+        let default_path = match self.files.get(self.index) {
+            Some(CardSource::New(new_card)) => {
+                let name = card.payloads[idx]
+                    .data
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("");
+                if name.is_empty() {
+                    PathBuf::new()
+                } else {
+                    let base = crate::card::sanitize_file_name(name);
+                    new_card
+                        .image_path
+                        .parent()
+                        .unwrap_or(std::path::Path::new("."))
+                        .join(format!("{base}.{tag}.00.png"))
+                }
+            }
+            _ => crate::card::save_file_path(&card.path, tag),
+        };
         self.save_dialog = Some(SaveDialog {
             path: default_path.display().to_string(),
         });
@@ -345,6 +766,7 @@ impl Viewer {
         let Some(card) = self.card.as_ref() else {
             return;
         };
+        let is_new = self.current_is_new();
         let idx = self.display_chunk.min(card.payloads.len().saturating_sub(1));
         let spec = card.payloads[idx].spec;
         let tag = if spec == crate::card::SpecVersion::Aicc { "aicc" } else { "st" };
@@ -358,15 +780,20 @@ impl Viewer {
             }
         }
 
-        let outcome = if let Some(image) = self.image_override.clone() {
-            // Image replacement (PLAN2.md, Load Image semantics): build
-            // the new card around the replacement image, embedding the
-            // card's chunks (edits applied) as fresh tEXt chunks.
+        // In-memory image: a replacement (Load Image) or the base image
+        // of a new card; the save is then built around that image.
+        let image_bytes = self
+            .image_override
+            .clone()
+            .or_else(|| self.current_image.clone());
+        let outcome = if let Some(image) = image_bytes {
             match self.embedded_chunks() {
                 Ok(chunks) => crate::card::write_card_onto_image(&image, &chunks)
                     .and_then(|bytes| std::fs::write(&chosen, bytes).map_err(|e| e.to_string())),
                 Err(e) => Err(e),
             }
+        } else if is_new {
+            Err("the new card has no base image".to_string())
         } else {
             std::fs::read(&card.path)
                 .map_err(|e| e.to_string())
@@ -375,9 +802,16 @@ impl Viewer {
         };
         match outcome {
             Ok(()) => {
-                self.status = Some((format!("Saved: {}", chosen.display()), false));
-                // The edits are committed; restore data is destroyed.
+                let saved = chosen.display().to_string();
+                // A saved new card becomes a file entry; the display
+                // reloads from disk (the saved file), and the restore
+                // data is destroyed.
+                if let Some(CardSource::New(_)) = self.files.get(self.index) {
+                    self.files[self.index] = CardSource::File(chosen.clone());
+                }
                 self.discard_all();
+                self.reload_card();
+                self.status = Some((format!("Saved: {saved}"), false));
             }
             Err(e) => {
                 self.status =
@@ -489,7 +923,7 @@ impl Viewer {
     }
 
     /// Edit > Load JSON: pick a JSON file (PLAN2.md, Load JSON).
-    fn load_json_dialog(&mut self, ui: &mut egui::Ui) {
+    fn load_json_dialog(&mut self, ctx: &egui::Context) {
         let Some(path) = rfd::FileDialog::new()
             .set_title("Choose a card or lorebook JSON file")
             .add_filter("JSON files", &["json"])
@@ -498,7 +932,7 @@ impl Viewer {
             return;
         };
         match std::fs::read_to_string(&path) {
-            Ok(text) => self.load_json_text(&text, &path, ui),
+            Ok(text) => self.load_json_text(&text, &path, ctx),
             Err(e) => {
                 self.reject_modal =
                     Some(format!("Could not read {}: {e}", path.display()));
@@ -507,7 +941,7 @@ impl Viewer {
     }
 
     /// Apply loaded JSON to the displayed chunk (PLAN2.md, Load JSON).
-    fn load_json_text(&mut self, text: &str, path: &std::path::Path, ui: &mut egui::Ui) {
+    fn load_json_text(&mut self, text: &str, path: &std::path::Path, ctx: &egui::Context) {
         let value: serde_json::Value = match serde_json::from_str(text) {
             Ok(v) => v,
             Err(e) => {
@@ -606,13 +1040,13 @@ impl Viewer {
                     Some(format!("Could not load {}: {reason}", path.display()));
             }
         }
-        ui.ctx().request_repaint();
+        ctx.request_repaint();
     }
 
     /// Edit > Load Image: pick a replacement PNG (PLAN2.md, Load
     /// Image). Any PNG is accepted; it replaces the image in memory
     /// only, until Save.
-    fn load_image_dialog(&mut self, ui: &mut egui::Ui) {
+    fn load_image_dialog(&mut self, ctx: &egui::Context) {
         let Some(path) = rfd::FileDialog::new()
             .set_title("Choose a replacement image")
             .add_filter("PNG images", &["png"])
@@ -643,7 +1077,7 @@ impl Viewer {
                 self.reject_modal = Some(format!("Could not read {}: {e}", path.display()));
             }
         }
-        ui.ctx().request_repaint();
+        ctx.request_repaint();
     }
 
     /// Run an action that may discard unsaved changes, asking for
@@ -652,24 +1086,35 @@ impl Viewer {
     /// discards the displayed chunk's edits; loading an image only
     /// discards a previous image replacement; everything else discards
     /// the whole card's in-memory state.
-    fn request(&mut self, action: PendingAction, ui: &mut egui::Ui) {
+    fn request(&mut self, action: PendingAction, ctx: &egui::Context) {
         let needs_confirm = match action {
             PendingAction::LoadJson => self.edits.contains_key(&self.display_chunk),
             PendingAction::LoadImage => self.image_override.is_some(),
-            _ => self.dirty(),
+            // Leaving an unsaved new card discards it - unrecoverable
+            // (PLAN2.md, New Character).
+            PendingAction::NewCharacterSt | PendingAction::NewCharacterAicc => {
+                self.current_is_new() || self.dirty()
+            }
+            _ => self.dirty() || self.current_is_new(),
         };
         if needs_confirm {
             self.confirm = Some(action);
         } else {
-            self.perform(action, ui);
+            self.perform(action, ctx);
         }
     }
 
-    fn perform(&mut self, action: PendingAction, ui: &mut egui::Ui) {
+    fn perform(&mut self, action: PendingAction, ctx: &egui::Context) {
         match action {
             PendingAction::Step(delta) => {
                 self.discard_all();
-                self.step(delta);
+                // Leaving an unsaved new card removes it from the list.
+                // After removal the step target sits one slot earlier
+                // for a forward step (it slid into the freed slot) and
+                // at index-1 for a backward step.
+                let removed = self.remove_current_if_new();
+                let adjusted = if removed { delta.min(0) } else { delta };
+                self.step(adjusted);
             }
             PendingAction::OpenFiles => {
                 self.discard_all();
@@ -681,28 +1126,35 @@ impl Viewer {
             }
             PendingAction::Quit => {
                 self.discard_all();
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             PendingAction::LoadJson => {
                 // Replacing the displayed chunk discards only that
                 // chunk's edits (PLAN2.md: "replaces only the currently
                 // displayed chunk").
                 self.edits.remove(&self.display_chunk);
-                self.load_json_dialog(ui);
+                self.load_json_dialog(ctx);
             }
             PendingAction::LoadImage => {
                 self.image_override = None;
                 self.override_texture = None;
                 self.override_error = None;
-                self.load_image_dialog(ui);
+                self.load_image_dialog(ctx);
             }
+            PendingAction::NewCharacterSt => self.new_character_flow(true, ctx),
+            PendingAction::NewCharacterAicc => self.new_character_flow(false, ctx),
         }
     }
 
     /// Texture for the current card, decoding and uploading it lazily.
-    /// A replacement image (Edit > Load Image) takes precedence.
+    /// In-memory images take precedence: a replacement image (Edit >
+    /// Load Image) or the base image of a new card.
     fn texture_for(&mut self, ui: &mut egui::Ui) -> Option<egui::TextureHandle> {
-        if let Some(bytes) = self.image_override.clone() {
+        let in_memory = self
+            .image_override
+            .clone()
+            .or_else(|| self.current_image.clone());
+        if let Some(bytes) = in_memory {
             if let Some(tex) = self.override_texture.clone() {
                 return Some(tex);
             }
@@ -722,7 +1174,10 @@ impl Viewer {
                 }
             };
         }
-        let path = self.files.get(self.index)?.clone();
+        let Some(CardSource::File(path)) = self.files.get(self.index) else {
+            return None;
+        };
+        let path = path.clone();
         if let Some(tex) = self.textures.get(&path) {
             return Some(tex.clone());
         }
@@ -817,11 +1272,11 @@ impl eframe::App for Viewer {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     if ui.button("Open Files...").clicked() {
-                        self.request(PendingAction::OpenFiles, ui);
+                        self.request(PendingAction::OpenFiles, ui.ctx());
                         ui.close();
                     }
                     if ui.button("Open Folder...").clicked() {
-                        self.request(PendingAction::OpenFolder, ui);
+                        self.request(PendingAction::OpenFolder, ui.ctx());
                         ui.close();
                     }
                     ui.separator();
@@ -842,7 +1297,7 @@ impl eframe::App for Viewer {
                     }
                     ui.separator();
                     if ui.button("Quit").clicked() {
-                        self.request(PendingAction::Quit, ui);
+                        self.request(PendingAction::Quit, ui.ctx());
                         ui.close();
                     }
                 });
@@ -869,14 +1324,14 @@ impl eframe::App for Viewer {
                         .add_enabled(has_card, egui::Button::new("Load JSON"))
                         .clicked()
                     {
-                        self.request(PendingAction::LoadJson, ui);
+                        self.request(PendingAction::LoadJson, ui.ctx());
                         ui.close();
                     }
                     if ui
                         .add_enabled(has_card, egui::Button::new("Load Image"))
                         .clicked()
                     {
-                        self.request(PendingAction::LoadImage, ui);
+                        self.request(PendingAction::LoadImage, ui.ctx());
                         ui.close();
                     }
                     if ui
@@ -927,9 +1382,16 @@ impl eframe::App for Viewer {
                         ui.close();
                     }
                     ui.separator();
-                    // New Character arrives in Stage 7.
-                    ui.add_enabled(false, egui::Button::new("New Character ST"));
-                    ui.add_enabled(false, egui::Button::new("New Character AICC"));
+                    // New Character (PLAN2.md): PNG + blank/loaded
+                    // chunk; leaving an unsaved new card discards it.
+                    if ui.button("New Character ST").clicked() {
+                        self.request(PendingAction::NewCharacterSt, ui.ctx());
+                        ui.close();
+                    }
+                    if ui.button("New Character AICC").clicked() {
+                        self.request(PendingAction::NewCharacterAicc, ui.ctx());
+                        ui.close();
+                    }
                 });
             });
         });
@@ -943,6 +1405,7 @@ impl eframe::App for Viewer {
         self.confirm_modal(ui);
         self.save_modal(ui);
         self.reject_modal_ui(ui);
+        self.new_card_choice_modal(ui);
 
         if let Some(kind) = self.pending_dialog.take() {
             match kind {
@@ -967,15 +1430,19 @@ impl eframe::App for Viewer {
             ui.ctx().request_repaint();
         }
 
-        // Keyboard navigation (Stage 7 will move this to ctrl+left/right
-        // per PLAN2.md).
-        let left = ui.input(|i| i.key_pressed(egui::Key::ArrowLeft));
-        let right = ui.input(|i| i.key_pressed(egui::Key::ArrowRight));
-        if left {
-            self.step(-1);
+        // Keyboard navigation: ctrl+left/right for previous/next card
+        // (PLAN2.md, keyboard shortcuts).
+        let prev_card = ui.input(|i| {
+            i.modifiers.ctrl && i.key_pressed(egui::Key::ArrowLeft)
+        });
+        let next_card = ui.input(|i| {
+            i.modifiers.ctrl && i.key_pressed(egui::Key::ArrowRight)
+        });
+        if prev_card {
+            self.request(PendingAction::Step(-1), ui.ctx());
         }
-        if right {
-            self.step(1);
+        if next_card {
+            self.request(PendingAction::Step(1), ui.ctx());
         }
     }
 }
@@ -1142,12 +1609,12 @@ impl Viewer {
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(count > 1 && self.index > 0, |ui| {
                     if ui.button("<").on_hover_text("Previous card").clicked() {
-                        self.request(PendingAction::Step(-1), ui);
+                        self.request(PendingAction::Step(-1), ui.ctx());
                     }
                 });
                 ui.add_enabled_ui(count > 1 && self.index + 1 < count, |ui| {
                     if ui.button(">").on_hover_text("Next card").clicked() {
-                        self.request(PendingAction::Step(1), ui);
+                        self.request(PendingAction::Step(1), ui.ctx());
                     }
                 });
                 ui.separator();
@@ -1271,7 +1738,7 @@ impl Viewer {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.button("Discard changes").clicked() {
-                            self.perform(action, ui);
+                            self.perform(action, ui.ctx());
                             self.confirm = None;
                             ui.close();
                         }
@@ -1528,11 +1995,15 @@ impl Viewer {
             });
     }
 
-    fn image_panel(&mut self, ui: &mut egui::Ui) {        egui::CentralPanel::default().show(ui, |ui| {
+    fn image_panel(&mut self, ui: &mut egui::Ui) {
+        egui::CentralPanel::default().show(ui, |ui| {
             let outer = ui.available_rect_before_wrap();
             let texture = self.texture_for(ui);
-            let path = self.files.get(self.index).cloned();
-            let error = if self.image_override.is_some() {
+            let path = match self.files.get(self.index) {
+                Some(CardSource::File(path)) => Some(path.clone()),
+                _ => None,
+            };
+            let error = if self.image_override.is_some() || self.current_image.is_some() {
                 self.override_error.clone()
             } else {
                 path.as_ref().and_then(|p| self.texture_errors.get(p).cloned())
@@ -1902,7 +2373,7 @@ mod tests {
     fn make_viewer(files: Vec<PathBuf>) -> Viewer {
         let first = crate::card::load(&files[0]);
         let mut viewer = Viewer {
-            files,
+            files: files.into_iter().map(CardSource::File).collect(),
             index: 0,
             card: None,
             textures: HashMap::new(),
@@ -1929,6 +2400,9 @@ mod tests {
             override_texture: None,
             override_error: None,
             reject_modal: None,
+            current_image: None,
+            new_card_pending: None,
+            new_card_choice_open: false,
         };
         viewer.card = Some(first);
         viewer
@@ -2160,6 +2634,123 @@ mod tests {
         assert!(
             !viewer.dirty(),
             "saving destroys the restore data (override + edits)"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn blank_chunks_are_ready_for_editing() {
+        let st = crate::convert::blank_st_raw();
+        assert_eq!(st["spec"], serde_json::json!("chara_card_v3"));
+        assert_eq!(st["data"]["name"], serde_json::json!(""));
+        assert_eq!(st["data"]["alternate_greetings"], serde_json::json!([]));
+
+        let aicc = crate::convert::blank_aicc_raw();
+        assert_eq!(aicc["spec"], serde_json::json!("aicc_card"));
+        assert_eq!(aicc["data"]["personality"]["core"], serde_json::json!(""));
+        assert!(aicc["id"].as_str().is_some_and(|id| !id.is_empty()));
+    }
+
+    fn blank_new_card(image_path: PathBuf) -> NewCard {
+        let raw = crate::convert::blank_st_raw();
+        let payload = crate::card::CardPayload {
+            kind: crate::card::PayloadKind::Ccv3,
+            spec: crate::card::SpecVersion::V3,
+            data: raw["data"].clone(),
+            raw: raw.clone(),
+            chunk_index: 0,
+            chunk_total: 1,
+        };
+        NewCard {
+            card: crate::card::CardFile {
+                path: image_path.clone(),
+                warnings: Vec::new(),
+                payloads: vec![payload],
+            },
+            image: test_png_image(),
+            image_path,
+        }
+    }
+
+    /// A minimal valid PNG body for tests (no card chunks).
+    fn test_png_image() -> Vec<u8> {
+        let mut out = vec![0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        out.extend_from_slice(&chunk(b"IHDR", &[0u8; 13]));
+        out.extend_from_slice(&chunk(b"IDAT", b"new-image-data"));
+        out.extend_from_slice(&chunk(b"IEND", b""));
+        out
+    }
+
+    #[test]
+    fn new_card_lifecycle_insert_and_discard_on_step() {
+        let a = temp_card("nca", "Alice", 5);
+        let b = temp_card("ncb", "Bella", 5);
+        let mut viewer = make_viewer(vec![a.clone(), b.clone()]);
+
+        // Creating a new card inserts it directly after the current
+        // file and advances the selection (PLAN2.md).
+        viewer.insert_new_card(blank_new_card(a.clone()));
+        assert_eq!(viewer.files.len(), 3);
+        assert_eq!(viewer.index, 1);
+        assert!(viewer.current_is_new());
+        assert!(viewer.dirty(), "a new card is savable immediately");
+        assert!(viewer.file_name().contains("(unsaved)"));
+
+        // Stepping forward away from it discards it: [A, B], B at 1.
+        let ctx = egui::Context::default();
+        viewer.perform(PendingAction::Step(1), &ctx);
+        assert_eq!(viewer.files.len(), 2);
+        assert_eq!(viewer.index, 1);
+        assert!(!viewer.current_is_new());
+        assert!(!viewer.dirty());
+
+        // Back to A, insert again, then step backward: the new card is
+        // discarded and A is selected.
+        viewer.perform(PendingAction::Step(-1), &ctx);
+        assert_eq!(viewer.index, 0);
+        viewer.insert_new_card(blank_new_card(a.clone()));
+        assert_eq!(viewer.files.len(), 3);
+        assert_eq!(viewer.index, 1);
+        viewer.perform(PendingAction::Step(-1), &ctx);
+        assert_eq!(viewer.files.len(), 2);
+        assert_eq!(viewer.index, 0);
+        assert!(!viewer.current_is_new());
+
+        std::fs::remove_file(a).ok();
+        std::fs::remove_file(b).ok();
+    }
+
+    #[test]
+    fn saving_a_new_card_turns_it_into_a_file_entry() {
+        let dir = std::env::temp_dir().join(format!("zd-ccv-newsave-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let image_path = dir.join("base.png");
+        std::fs::write(&image_path, b"png").unwrap();
+
+        let mut viewer = make_viewer(vec![image_path.clone()]);
+        viewer.insert_new_card(blank_new_card(image_path.clone()));
+        viewer.edits.insert(
+            0,
+            crate::card::ChunkEdit {
+                data: serde_json::json!({"name": "Nova", "description": ""}),
+                spec: crate::card::SpecVersion::V3,
+                raw: None,
+            },
+        );
+
+        let out = dir.join("Nova.st.00.png");
+        viewer.save_to(out.clone());
+
+        let saved = crate::card::load(&out);
+        assert_eq!(saved.payloads.len(), 1);
+        assert_eq!(saved.payloads[0].data["name"], "Nova");
+        assert_eq!(viewer.files.len(), 2, "new entry became a file entry");
+        assert!(!viewer.current_is_new());
+        assert!(!viewer.dirty());
+        assert_eq!(
+            viewer.status.as_ref().map(|(m, _)| m.clone()),
+            Some(format!("Saved: {}", out.display()))
         );
 
         std::fs::remove_dir_all(&dir).ok();
