@@ -360,3 +360,7 @@ a Help menu with "AICC format" opens
 to `zd-ccv2` via a `[[bin]]` entry (the crate/package name and
 storage identity stay `zd-ccv`, so theme persistence survives);
 install.sh updated.
+
+Help menu extension (user request, built as 2.0.18): "STv3 format"
+opens the SillyTavern Character Card V3 spec in the browser
+(PLAN.md updated).

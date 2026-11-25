@@ -1463,6 +1463,14 @@ impl eframe::App for Viewer {
                         ));
                         ui.close();
                     }
+                    // The SillyTavern Character Card V3 spec (docs/
+                    // PLAN.md, Card format).
+                    if ui.button("STv3 format").clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(
+                            "https://github.com/kwaroran/character-card-spec-v3/blob/main/SPEC_V3.md".to_string(),
+                        ));
+                        ui.close();
+                    }
                 });
             });
         });
