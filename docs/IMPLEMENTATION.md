@@ -246,6 +246,8 @@ chunks (edits applied) embedded. Built as 2.0.10.
 
 ## Stage 6 - Conversions
 
+Status: complete
+
 - AICC -> ST: fold per `samples/rin/card-format.md` (labeled sections;
   `world` -> `character_book`; depth prompt to
   `extensions.depth_prompt`; `group_only_greetings` and
@@ -258,6 +260,29 @@ chunks (edits applied) embedded. Built as 2.0.10.
 - Round-trip tests: ST->AICC->ST must be lossless on the mapped
   fields; AICC->ST->AICC must match the documented merge behaviour.
 - Conversions are unsaved edits, ready for further editing.
+
+Built notes: new GUI-free `src/convert.rs` with `aicc_to_st` (the
+Rin-style fold: labeled `Appearance:` / `Behavior rules:` /
+`Speech style:` / `Background:` sections skipped when empty,
+greetings -> first_mes + alternates, dialogue examples -> mes_example
+with `<START>` blocks, metadata -> creator fields, world ->
+character_book, depth prompt -> `extensions.depth_prompt`
+(text->prompt), regex scripts -> `extensions.regex_scripts`, AICC
+extras (features, persona_sheet, doc_styles, chat_style, site id)
+kept under `extensions.aicc`, group-only greetings / display name /
+generators / image prefixes dropped, `extensions.zd_ccv` restored)
+and `st_to_aicc` (blank-not-null AICC structure with fresh UUID
+`id`, flat reverse mapping, `mes_example` split on `<START>`,
+ST-only keys and leftover extension keys under
+`extensions.zd_ccv`; nickname maps to `char_ui_name` AND travels
+under `extensions.zd_ccv` since the fold drops `char_ui_name`, which
+keeps ST->AICC->ST lossless while honouring the drop). New
+dependency: uuid (v4) for the AICC envelope id. Menu: Edit >
+Convert to AICC / Convert to ST, enabled per the displayed chunk's
+format (PLAN2.md's menu list updated); conversion operates on the
+chunk's current state (edits included) and replaces it as a raw
+override edit. Round-trip tests cover both directions plus the
+documented AICC->ST->AICC merge. Built as 2.0.11.
 
 ## Stage 7 - New Character and polish
 

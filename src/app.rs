@@ -270,6 +270,51 @@ impl Viewer {
         self.edit_mode = false;
     }
 
+    /// Convert the displayed chunk to the other format (PLAN2.md:
+    /// unsaved, ready for editing). The conversion operates on the
+    /// chunk's current state (unsaved edits included) and replaces it;
+    /// the conversion itself is the edit.
+    fn convert_displayed(&mut self, to: crate::card::SpecVersion) {
+        let idx = self.display_chunk;
+        let edit_entry = self.edits.get(&idx).cloned();
+        let Some(card) = self.card.as_mut() else {
+            return;
+        };
+        let Some(payload) = card.payloads.get_mut(idx) else {
+            return;
+        };
+        let effective_raw = match &edit_entry {
+            Some(e) => match &e.raw {
+                Some(raw) => raw.clone(),
+                None => payload.edited_raw(e),
+            },
+            None => payload.raw.clone(),
+        };
+        let new_raw = match to {
+            crate::card::SpecVersion::Aicc => {
+                crate::convert::st_to_aicc(&effective_raw)
+            }
+            _ => crate::convert::aicc_to_st(&effective_raw),
+        };
+        let data = new_raw.get("data").cloned().unwrap_or(serde_json::json!({}));
+        if to == crate::card::SpecVersion::V3 {
+            payload.kind = crate::card::PayloadKind::Ccv3;
+        }
+        payload.spec = to;
+        payload.data = data.clone();
+        payload.raw = new_raw.clone();
+        let label = to.label();
+        self.edits.insert(
+            idx,
+            crate::card::ChunkEdit {
+                data,
+                spec: to,
+                raw: Some(new_raw),
+            },
+        );
+        self.status = Some((format!("Converted to {label} (unsaved)"), false));
+    }
+
     /// Save all edited chunks of the displayed card to a new file,
     /// never the original (PLAN2.md, Saving). Opens the in-app save
     /// dialog with the default `<name>_<type>_NN.png` path prefilled.
@@ -839,6 +884,46 @@ impl eframe::App for Viewer {
                         .clicked()
                     {
                         self.restore();
+                        ui.close();
+                    }
+                    ui.separator();
+                    // Conversions (PLAN2.md: unsaved, ready for editing).
+                    // Enabled per the displayed chunk's format.
+                    let chunk_spec = self
+                        .card
+                        .as_ref()
+                        .and_then(|c| c.payloads.get(self.display_chunk))
+                        .map(|p| p.spec);
+                    let is_st = matches!(
+                        chunk_spec,
+                        Some(
+                            crate::card::SpecVersion::V1
+                                | crate::card::SpecVersion::V2
+                                | crate::card::SpecVersion::V3
+                        )
+                    );
+                    let is_aicc =
+                        matches!(chunk_spec, Some(crate::card::SpecVersion::Aicc));
+                    if ui
+                        .add_enabled(
+                            is_st,
+                            egui::Button::new("Convert to AICC"),
+                        )
+                        .on_hover_text("Convert this SillyTavern chunk to AICC format (flat mapping, unsaved)")
+                        .clicked()
+                    {
+                        self.convert_displayed(crate::card::SpecVersion::Aicc);
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(
+                            is_aicc,
+                            egui::Button::new("Convert to ST"),
+                        )
+                        .on_hover_text("Convert this AICC chunk to a SillyTavern V3 chunk (fold, unsaved)")
+                        .clicked()
+                    {
+                        self.convert_displayed(crate::card::SpecVersion::V3);
                         ui.close();
                     }
                     ui.separator();

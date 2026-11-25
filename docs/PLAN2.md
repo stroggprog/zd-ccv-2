@@ -3,7 +3,7 @@
 These are additional specifications for adding new functionality
 
 - add a new menu item to the File menu: 'Save File'
-- add a new menu 'Edit' with suboptions 'Edit Fields', 'Load JSON', 'Load Image', 'Restore', 'New Character ST', 'New Character AICC'
+- add a new menu 'Edit' with suboptions 'Edit Fields', 'Load JSON', 'Load Image', 'Restore', 'Convert to AICC', 'Convert to ST', 'New Character ST', 'New Character AICC'
 - add the ability to edit individual fields (initiated by) 'Edit/Edit Fields'
 - add ability to save edits 'File/Save File' to a new file (never overwrite original)
 - add ability to load character JSON data from disk JSON file, 'Edit/Load JSON' (replaces currently displayed character data)

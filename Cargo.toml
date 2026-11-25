@@ -1,6 +1,6 @@
 [package]
 name = "zd-ccv"
-version = "2.0.10"
+version = "2.0.11"
 edition = "2024"
 
 [dependencies]
@@ -14,3 +14,4 @@ rfd = "0.18.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 ureq = "3"
+uuid = { version = "1.29.3", features = ["v4"] }
