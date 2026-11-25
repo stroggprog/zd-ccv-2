@@ -328,3 +328,10 @@ entry). Keyboard: ctrl+left/ctrl-right card navigation per PLAN2.md
 reports to the status bar. Tests: blank builders, new-card
 insertion/selection, discard-on-step in both directions, and
 save-turns-into-file-entry end to end. Built as 2.0.13.
+
+Quit fix (user report, built as 2.0.14): confirming "Discard
+changes" on exit while an unsaved new card was current re-entered
+the close interception (the new card kept the dirty flag), so the
+program could not be exited. perform(Quit) now removes the unsaved
+new card first, like stepping away does; a regression test pins the
+no-re-confirmation-loop behaviour.

@@ -1125,6 +1125,10 @@ impl Viewer {
                 self.pending_dialog = Some(PendingDialog::Folder);
             }
             PendingAction::Quit => {
+                // Leaving an unsaved new card discards it: removing it
+                // clears the new-card part of the dirty state, so the
+                // close proceeds after the confirmation.
+                self.remove_current_if_new();
                 self.discard_all();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -2754,6 +2758,26 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn quitting_discards_an_unsaved_new_card() {
+        let a = temp_card("ncq", "Alice", 5);
+        let mut viewer = make_viewer(vec![a.clone()]);
+        viewer.insert_new_card(blank_new_card(a.clone()));
+        assert!(viewer.dirty());
+
+        // "Discard changes" on quit: the new card is removed, so the
+        // close is no longer intercepted.
+        let ctx = egui::Context::default();
+        viewer.perform(PendingAction::Quit, &ctx);
+        assert!(
+            !viewer.dirty(),
+            "after discarding, the quit must proceed (no re-confirmation loop)"
+        );
+        assert_eq!(viewer.files.len(), 1);
+
+        std::fs::remove_file(a).ok();
     }
 
     #[test]
