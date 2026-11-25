@@ -1,0 +1,11 @@
+[package]
+name = "zd-ccv"
+version = "2.0.1"
+edition = "2024"
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+dark-light = "3.0.0"
+eframe = { version = "0.37.0", features = ["persistence"] }
+rfd = "0.18.0"
+serde = { version = "1.0.229", features = ["derive"] }

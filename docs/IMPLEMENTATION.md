@@ -28,6 +28,8 @@ requirement.
 
 ## Stage 1 - Skeleton and plumbing
 
+Status: complete
+
 - Cargo project with `eframe`/`egui`; window opens, closes cleanly.
 - Menu bar (File: Open Files..., Open Folder..., Save File, About,
   Quit) and toolbar shell.
@@ -36,9 +38,17 @@ requirement.
 - CLI argument handling: any number of files/folders; `.png`
   (case-insensitive) only; recursive folder scan; native folder picker
   when no arguments (`rfd`).
-- `src/version.rs` with the `Version` struct (major.minor.build =
-  2.0.0), mirrored in `Cargo.toml`, plus the
+- `src/version.rs` with the `Version` struct (major.minor.build),
+  mirrored in `Cargo.toml`, plus the
   `cargo_manifest_version_stays_in_sync` unit test.
+
+Built notes: eframe 0.37 / egui 0.37 bring a new API surface
+(`eframe::App::ui(&mut Ui)` instead of `update(&Context)`,
+`egui::Panel` instead of `TopBottomPanel`, `persistence` now an
+opt-in feature). `--version` uses the compile-time Cargo.toml version,
+kept aligned with `version.rs` by the sync test. Dialogs run on a
+background thread so the UI never blocks. Stage 1 shows the loaded
+file list; portrait/data panels arrive in Stage 3. Built as 2.0.1.
 
 ## Stage 2 - Card model and parser (no GUI dependencies)
 
