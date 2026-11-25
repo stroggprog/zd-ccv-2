@@ -370,3 +370,10 @@ multiline edit boxes and the ST blank-line list box in Edit Fields
 mode are wrapped in a vertically resizable egui::Resize container -
 dragging the handle grows the box (persisted per field); before the
 first drag it auto-sizes to the content.
+
+Resize-box fixes (user report, built as 2.0.20): the resizable
+boxes no longer overshoot the field size - the default height
+matches the plain three-row edit box - and the width is pinned to
+the current right-panel width via min==max clamps, so horizontal
+dragging does nothing and the boxes track the panel when it is
+resized.

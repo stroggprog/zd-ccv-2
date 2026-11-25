@@ -2270,6 +2270,31 @@ fn selectable_text(ui: &mut egui::Ui, text: &str) {
     );
 }
 
+/// A multiline edit box inside a vertically resizable container: the
+/// drag handle grows it, the width is fixed to the current panel
+/// width (and tracks panel resizes), and the default height matches
+/// the plain three-row edit box.
+fn resizable_multiline(
+    ui: &mut egui::Ui,
+    field_id: (&str, &str),
+    text: &mut String,
+) -> egui::Response {
+    let width = ui.available_width();
+    let line_h = ui.text_style_height(&egui::TextStyle::Body);
+    let edit = egui::TextEdit::multiline(text)
+        .desired_rows(3)
+        .desired_width(f32::INFINITY)
+        .id_salt(egui::IdSalt::new(field_id));
+    egui::Resize::default()
+        .id_salt(egui::IdSalt::new((field_id.0, field_id.1, "resize")))
+        .resizable([false, true])
+        .min_width(width)
+        .max_width(width)
+        .min_height(line_h)
+        .default_size([width, line_h * 3.0 + 10.0])
+        .show(ui, |ui| ui.add(edit))
+}
+
 /// One editable field block (PLAN2.md, Editing): inline widgets writing
 /// straight into the chunk's data JSON. Returns whether anything
 /// changed this frame.
@@ -2299,16 +2324,11 @@ fn editable_field(
             }
             EditKind::Multi => {
                 let mut s = edit::get_string(data, field.pointer);
-                let edit = egui::TextEdit::multiline(&mut s)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY)
-                    .id_salt(egui::IdSalt::new((group, field.pointer)));
-                // Vertically resizable: the drag handle grows the box;
-                // before the first drag it auto-sizes to the content.
-                let response = egui::Resize::default()
-                    .id_salt(egui::IdSalt::new((group, field.pointer, "resize")))
-                    .resizable([false, true])
-                    .show(ui, |ui| ui.add(edit));
+                let response = resizable_multiline(
+                    ui,
+                    (group, field.pointer),
+                    &mut s,
+                );
                 if response.changed() {
                     edit::set_string(data, field.pointer, &s);
                     changed = true;
@@ -2318,14 +2338,11 @@ fn editable_field(
                 // One box, items separated by blank lines (PLAN2.md),
                 // vertically resizable like the multiline fields.
                 let mut text = edit::st_list_to_text(&edit::get_list(data, field.pointer));
-                let edit = egui::TextEdit::multiline(&mut text)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY)
-                    .id_salt(egui::IdSalt::new((group, field.pointer)));
-                let response = egui::Resize::default()
-                    .id_salt(egui::IdSalt::new((group, field.pointer, "resize")))
-                    .resizable([false, true])
-                    .show(ui, |ui| ui.add(edit));
+                let response = resizable_multiline(
+                    ui,
+                    (group, field.pointer),
+                    &mut text,
+                );
                 if response.changed() {
                     edit::set_list(data, field.pointer, edit::st_list_from_text(&text));
                     changed = true;
