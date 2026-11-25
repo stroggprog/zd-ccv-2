@@ -87,6 +87,8 @@ All 27 tests pass (22 parser + 5 from Stage 1). Built as 2.0.3.
 
 ## Stage 3 - Viewer complete (v1 feature parity)
 
+Status: complete
+
 - Left panel: portrait scaled to fit, mouse wheel zoom, scroll when
   zoomed.
 - Right panel: field blocks in spec order for SillyTavern cards
@@ -103,6 +105,20 @@ All 27 tests pass (22 parser + 5 from Stage 1). Built as 2.0.3.
   `http://nas3:3000/phil/zd-ccv-2/raw/branch/main/Cargo.toml` on a
   background thread (`ureq` + rustls, 10 s timeout, 64 KiB read
   limit), outcomes mirrored to the status bar.
+
+Built notes: the viewer UI was ported from the original `src/main.rs`
+(Viewer struct, menubar/toolbar/export bar/status bar, right data
+panel with scroll pinning, central image panel with zoom/pan/double
+click reset, About modal with hyperlink and background update check,
+and its headless egui test harness). Adaptations for the fork: file
+collection goes through `src/files.rs` (non-recursive scan); update
+targets are `http://nas3:3000/phil/zd-ccv-2` (About link) and
+`.../raw/branch/main/Cargo.toml` (manifest fetch, verified reachable);
+version rendering uses `version.rs`. Keyboard navigation keeps the
+original's plain left/right arrows until Stage 7 moves it to
+ctrl+left/right (PLAN2.md). Added dependencies: image (png only),
+ureq. The `#[ignore]`d network test was run manually and passed.
+All 36 tests pass. Built as 2.0.4.
 
 ## Stage 4 - Edit model, Edit Fields, Save, Restore
 
