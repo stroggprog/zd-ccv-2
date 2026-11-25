@@ -122,6 +122,8 @@ All 36 tests pass. Built as 2.0.4.
 
 ## Stage 4 - Edit model, Edit Fields, Save, Restore
 
+Status: complete
+
 - In-memory editable card state keyed by chunk; per-card dirty flag;
   all-chunks-committed-on-save semantics.
 - Edit Fields mode: inline single-line fields and multiline boxes;
@@ -142,6 +144,34 @@ All 36 tests pass. Built as 2.0.4.
 - Toolbar Save File / Restore buttons with the PLAN2.md appearance and
   disappearance rules; unsaved-changes warnings (exit program, switch
   card, create new card, Load JSON, Load Image; not Restore itself).
+
+Built notes: `card.rs` gained `ChunkEdit`, `CardPayload::edited_raw`
+(envelope handling: fresh `chara_card_v3` envelope on upgrade, AICC
+keeps its envelope and `id`), and `write_edited_png` - the writer
+walks chunk spans, recovers each payload's file position via
+`kind` + `chunk_index` (undecodable chunks are preserved as-is), and
+inserts edited chunks as fresh `tEXt` chunks at the position of the
+first character-data chunk so an edited non-first chunk ends up first;
+untouched chunks and image data survive byte-for-byte; CRC-32 is
+computed locally (no new dependency). Save naming helpers
+(`save_base_name` filters an existing `<type>_<digits>` suffix;
+`save_file_path` finds the first free NN) go through an rfd save
+dialog the user can edit; saving to the original path falls back to
+the default name (never overwrite the original). New `edit.rs`
+(GUI-free) holds the editable field lists by JSON pointer - ST
+edits the V3 field set, AICC its native structure - with
+`get/set_string`, `get/set_list`, and ST blank-line list helpers.
+`app.rs`: Edit menu (Edit Fields toggle; Load JSON/Image and New
+Character disabled until Stages 5/7; Restore enabled when dirty),
+Save File menu item, toolbar Save File/Restore buttons with
+appearance rules, confirmation modal for discarding actions (quit,
+card switch, open files/folder; Restore intentionally asks nothing),
+and the Edit Fields panel (per-field widgets: single-line, multiline,
+ST blank-line lists, AICC per-item lists with add/remove). Restore
+and Save also leave Edit Fields mode. Tests: 48 passing (writer
+round-trip, byte preservation, edited-chunk-first ordering, upgrade
+discards original, AICC spec/keyword retention, naming slots,
+edit.rs pointer/list helpers). Built as 2.0.6.
 
 ## Stage 5 - Load JSON, Load Image, lorebook loading
 

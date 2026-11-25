@@ -7,8 +7,10 @@
 use crate::card::{CardFile, FieldValue};
 use clap::Parser;
 use eframe::egui::{self, Align, Layout, RichText, ScrollArea, Sense, Vec2};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+
+use crate::edit::{self, EditKind, EditField};
 
 /// Viewer and editor for SillyTavern and AICC character cards.
 #[derive(Parser, Debug)]
@@ -61,6 +63,17 @@ enum PendingDialog {
     Folder,
 }
 
+/// Actions that discard unsaved changes and therefore need a
+/// confirmation while the card is dirty (PLAN2.md, State model / UX
+/// plumbing): switching cards, loading files, exiting.
+#[derive(Debug, Clone, Copy)]
+enum PendingAction {
+    Step(isize),
+    OpenFiles,
+    OpenFolder,
+    Quit,
+}
+
 /// Frames during which the data panel is pinned to the top after a card
 /// load or chunk switch, so that residual smoothed wheel input (which egui
 /// keeps feeding for several frames after the user scrolls) cannot scroll
@@ -97,6 +110,15 @@ struct Viewer {
     last_scroll_id: Option<egui::Id>,
     pending_dialog: Option<PendingDialog>,
     startup_dialog_done: bool,
+    /// Edit Fields mode (PLAN2.md): the data panel shows editable
+    /// widgets instead of static field blocks.
+    edit_mode: bool,
+    /// In-memory edits of the displayed card, keyed by payload index.
+    /// Switching cards discards them (after a warning); saving commits
+    /// all of them to a new file.
+    edits: BTreeMap<usize, crate::card::ChunkEdit>,
+    /// Action awaiting the unsaved-changes confirmation.
+    confirm: Option<PendingAction>,
 }
 
 impl Viewer {
@@ -129,6 +151,9 @@ impl Viewer {
             last_scroll_id: None,
             pending_dialog: None,
             startup_dialog_done: false,
+            edit_mode: false,
+            edits: BTreeMap::new(),
+            confirm: None,
         };
         viewer.reload_card();
         viewer
@@ -176,6 +201,108 @@ impl Viewer {
         }
         self.index = next as usize;
         self.reload_card();
+    }
+
+    /// Whether the displayed card has unsaved changes (PLAN2.md, State
+    /// model / UX plumbing). Image replacement joins in Stage 5.
+    fn dirty(&self) -> bool {
+        !self.edits.is_empty()
+    }
+
+    /// Discard unsaved changes and return to the original card data.
+    /// Restoring also leaves Edit Fields mode; saving destroys restore
+    /// data by clearing the edits (PLAN2.md, Restore semantics).
+    fn restore(&mut self) {
+        self.edits.clear();
+        self.edit_mode = false;
+        self.status =
+            Some(("Unsaved changes discarded; original card restored".into(), false));
+    }
+
+    /// Save all edited chunks of the displayed card to a new file,
+    /// never the original (PLAN2.md, Saving).
+    fn save_file(&mut self, ui: &mut egui::Ui) {
+        let Some(card) = self.card.as_ref() else {
+            return;
+        };
+        if self.edits.is_empty() {
+            return;
+        }
+        // Type tag from the displayed chunk's spec: `aicc` for AICC
+        // cards, `st` otherwise.
+        let idx = self.display_chunk.min(card.payloads.len().saturating_sub(1));
+        let spec = card.payloads[idx].spec;
+        let tag = if spec == crate::card::SpecVersion::Aicc { "aicc" } else { "st" };
+
+        let default_path = crate::card::save_file_path(&card.path, tag);
+        let chosen = rfd::FileDialog::new()
+            .set_title("Save edited card as a new file")
+            .set_directory(
+                default_path
+                    .parent()
+                    .unwrap_or(std::path::Path::new(".")),
+            )
+            .set_file_name(
+                default_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("card_st_00.png"),
+            )
+            .save_file();
+        let Some(mut chosen) = chosen else {
+            return; // user cancelled
+        };
+        if chosen == card.path {
+            // Never overwrite the original: fall back to the default
+            // incremented name.
+            chosen = default_path;
+        }
+
+        let outcome = std::fs::read(&card.path)
+            .map_err(|e| e.to_string())
+            .and_then(|orig| crate::card::write_edited_png(&orig, card, &self.edits))
+            .and_then(|bytes| std::fs::write(&chosen, bytes).map_err(|e| e.to_string()));
+        match outcome {
+            Ok(()) => {
+                self.status =
+                    Some((format!("Saved: {}", chosen.display()), false));
+                // The edits are committed; restore data is destroyed.
+                self.edits.clear();
+                self.edit_mode = false;
+            }
+            Err(e) => {
+                self.status = Some((
+                    format!("Save to {} failed: {e}", chosen.display()),
+                    true,
+                ));
+            }
+        }
+        ui.ctx().request_repaint();
+    }
+
+    /// Run an action that discards unsaved changes, asking for
+    /// confirmation first while the card is dirty (PLAN2.md: warn, but
+    /// not when the user restores on purpose).
+    fn maybe_confirm(&mut self, action: PendingAction, ui: &mut egui::Ui) {
+        if self.dirty() {
+            self.confirm = Some(action);
+        } else {
+            self.perform(action, ui);
+        }
+    }
+
+    fn perform(&mut self, action: PendingAction, ui: &mut egui::Ui) {
+        // The action discards the edits.
+        self.edits.clear();
+        self.edit_mode = false;
+        match action {
+            PendingAction::Step(delta) => self.step(delta),
+            PendingAction::OpenFiles => self.pending_dialog = Some(PendingDialog::Files),
+            PendingAction::OpenFolder => self.pending_dialog = Some(PendingDialog::Folder),
+            PendingAction::Quit => {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
     }
 
     /// Texture for the current card, decoding and uploading it lazily.
@@ -256,30 +383,66 @@ impl eframe::App for Viewer {
         apply_theme(ui.ctx(), self);
         self.poll_update(ui);
 
-        let mut dialog: Option<PendingDialog> = None;
         egui::Panel::top("menubar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     if ui.button("Open Files...").clicked() {
-                        dialog = Some(PendingDialog::Files);
+                        self.maybe_confirm(PendingAction::OpenFiles, ui);
                         ui.close();
                     }
                     if ui.button("Open Folder...").clicked() {
-                        dialog = Some(PendingDialog::Folder);
+                        self.maybe_confirm(PendingAction::OpenFolder, ui);
                         ui.close();
                     }
                     ui.separator();
-                    // Saving arrives in Stage 4 (PLAN2.md: disabled when
-                    // there is nothing to act on).
-                    ui.add_enabled(false, egui::Button::new("Save File"));
+                    if ui
+                        .add_enabled(
+                            self.dirty(),
+                            egui::Button::new("Save File"),
+                        )
+                        .clicked()
+                    {
+                        self.save_file(ui);
+                        ui.close();
+                    }
+                    ui.separator();
                     if ui.button("About").clicked() {
                         self.about_open = true;
                         ui.close();
                     }
                     ui.separator();
                     if ui.button("Quit").clicked() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        self.maybe_confirm(PendingAction::Quit, ui);
+                        ui.close();
                     }
+                });
+                ui.menu_button("Edit", |ui| {
+                    // PLAN2.md: Edit Fields toggles the editable data
+                    // panel; V1/V2 chunks upgrade to V3 when edited.
+                    if ui
+                        .add(egui::Checkbox::new(
+                            &mut self.edit_mode,
+                            "Edit Fields",
+                        ))
+                        .changed()
+                    {
+                        ui.ctx().request_repaint();
+                    }
+                    ui.separator();
+                    // Load JSON and Load Image arrive in Stage 5.
+                    ui.add_enabled(false, egui::Button::new("Load JSON"));
+                    ui.add_enabled(false, egui::Button::new("Load Image"));
+                    if ui
+                        .add_enabled(self.dirty(), egui::Button::new("Restore"))
+                        .clicked()
+                    {
+                        self.restore();
+                        ui.close();
+                    }
+                    ui.separator();
+                    // New Character arrives in Stage 7.
+                    ui.add_enabled(false, egui::Button::new("New Character ST"));
+                    ui.add_enabled(false, egui::Button::new("New Character AICC"));
                 });
             });
         });
@@ -290,10 +453,8 @@ impl eframe::App for Viewer {
         self.data_panel(ui);
         self.image_panel(ui);
         self.about_modal(ui);
+        self.confirm_modal(ui);
 
-        if self.pending_dialog.is_none() {
-            self.pending_dialog = dialog;
-        }
         if let Some(kind) = self.pending_dialog.take() {
             match kind {
                 PendingDialog::Files => {
@@ -492,12 +653,12 @@ impl Viewer {
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(count > 1 && self.index > 0, |ui| {
                     if ui.button("<").on_hover_text("Previous card").clicked() {
-                        self.step(-1);
+                        self.maybe_confirm(PendingAction::Step(-1), ui);
                     }
                 });
                 ui.add_enabled_ui(count > 1 && self.index + 1 < count, |ui| {
                     if ui.button(">").on_hover_text("Next card").clicked() {
-                        self.step(1);
+                        self.maybe_confirm(PendingAction::Step(1), ui);
                     }
                 });
                 ui.separator();
@@ -512,6 +673,25 @@ impl Viewer {
                         .map(|c| c.path.display().to_string())
                         .unwrap_or_default();
                     ui.strong(name).on_hover_text(path);
+                }
+                // PLAN2.md: while the card has unsaved changes, Save File
+                // and Restore buttons appear in the toolbar as a reminder.
+                // They disappear again when there is nothing to save.
+                if self.dirty() {
+                    if ui
+                        .button("Save File")
+                        .on_hover_text("Save all edited chunks to a new file (the original is never overwritten)")
+                        .clicked()
+                    {
+                        self.save_file(ui);
+                    }
+                    if ui
+                        .button("Restore")
+                        .on_hover_text("Discard unsaved changes and show the original card data")
+                        .clicked()
+                    {
+                        self.restore();
+                    }
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -585,6 +765,42 @@ impl Viewer {
         }
     }
 
+    /// Confirmation modal for actions that discard unsaved changes
+    /// (PLAN2.md: the user must confirm losing data). Escape or a click
+    /// outside cancels and keeps editing.
+    fn confirm_modal(&mut self, ui: &mut egui::Ui) {
+        let Some(action) = self.confirm else {
+            return;
+        };
+        let response = egui::Modal::new(ui.make_persistent_id("confirm_discard")).show(
+            ui.ctx(),
+            |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(4.0);
+                    ui.strong("There are unsaved changes");
+                    ui.label("Discard the unsaved changes and continue?");
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Discard changes").clicked() {
+                            self.perform(action, ui);
+                            self.confirm = None;
+                            ui.close();
+                        }
+                        if ui.button("Continue editing").clicked() {
+                            self.confirm = None;
+                            ui.close();
+                        }
+                    });
+                    ui.add_space(4.0);
+                });
+            },
+        );
+        // Escape or click outside: keep editing.
+        if response.should_close() {
+            self.confirm = None;
+        }
+    }
+
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         let Some((text, is_error)) = self.status.clone() else {
             return;
@@ -604,6 +820,12 @@ impl Viewer {
     }
 
     fn data_panel(&mut self, ui: &mut egui::Ui) {
+        // Edit Fields mode (PLAN2.md): the displayed fields are replaced
+        // with inline edit fields and multiline boxes.
+        if self.edit_mode && self.card.is_some() {
+            self.edit_panel(ui);
+            return;
+        }
         let Some(card) = self.card.as_ref() else {
             egui::Panel::right("data").show(ui, |ui| {
                 ui.weak("Open files or a folder from the File menu.");
@@ -699,8 +921,123 @@ impl Viewer {
             });
     }
 
-    fn image_panel(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default().show(ui, |ui| {
+    /// The data panel in Edit Fields mode: the editable fields of the
+    /// displayed chunk as widgets; every change lands in `self.edits`.
+    /// V1/V2 chunks upgrade to V3 as soon as they are edited (the
+    /// upgrade itself is an edit and can be saved immediately).
+    fn edit_panel(&mut self, ui: &mut egui::Ui) {
+        // Snapshot everything needed from the card so `self.edits` can
+        // be mutated while rendering.
+        let Some(card) = self.card.as_ref() else {
+            return;
+        };
+        let idx = self.display_chunk.min(card.payloads.len().saturating_sub(1));
+        let spec = card.payloads[idx].spec;
+        let warnings = card.warnings.clone();
+        let chunk_count = card.payloads.len();
+        let payload_label = card.payloads[idx].label();
+        let labels: Vec<String> = card.payloads.iter().map(|p| p.label()).collect();
+        let upgraded = matches!(
+            spec,
+            crate::card::SpecVersion::V1 | crate::card::SpecVersion::V2
+        );
+        if upgraded && !self.edits.contains_key(&idx) {
+            let data = card.payloads[idx].data.clone();
+            self.edits.insert(
+                idx,
+                crate::card::ChunkEdit {
+                    data,
+                    spec: crate::card::SpecVersion::V3,
+                },
+            );
+        }
+        let mut data = self
+            .edits
+            .get(&idx)
+            .map(|e| e.data.clone())
+            .unwrap_or_else(|| card.payloads[idx].data.clone());
+        let spec_after = if upgraded {
+            crate::card::SpecVersion::V3
+        } else {
+            spec
+        };
+
+        let force_top = self.scroll_pin > 0;
+        egui::Panel::right("data")
+            .resizable(true)
+            .default_size(460.0)
+            .min_size(240.0)
+            .show(ui, |ui| {
+                let scroll_id = ui.make_persistent_id(egui::IdSalt::new("card_fields_edit"));
+                if force_top {
+                    ui.ctx()
+                        .data_mut(|d| d.remove::<egui::containers::scroll_area::State>(scroll_id));
+                }
+                let mut scroll = ScrollArea::vertical()
+                    .id_salt("card_fields_edit")
+                    .auto_shrink([false, false]);
+                if force_top {
+                    scroll = scroll.vertical_scroll_offset(0.0);
+                }
+                scroll.show(ui, |ui| {
+                    for warning in &warnings {
+                        warning_block(ui, warning);
+                    }
+                    if chunk_count > 1 {
+                        ui.horizontal(|ui| {
+                            ui.strong("Embedded chunk:");
+                            egui::ComboBox::from_id_salt("chunk_select_edit")
+                                .selected_text(&labels[idx])
+                                .show_ui(ui, |ui| {
+                                    for (i, label) in labels.iter().enumerate() {
+                                        if ui
+                                            .selectable_label(i == idx, label)
+                                            .clicked()
+                                            && idx != i
+                                        {
+                                            self.display_chunk = i;
+                                            self.scroll_pin = SCROLL_PIN_FRAMES;
+                                        }
+                                    }
+                                });
+                        });
+                        ui.weak(
+                            "Duplicate chunks can hold different data; pick the one to edit.",
+                        );
+                    } else {
+                        ui.weak(&payload_label);
+                    }
+                    ui.weak(format!("Editing as {}", spec_after.label()));
+                    ui.add_space(4.0);
+                    let mut changed_any = false;
+                    for field in edit::edit_fields(spec_after) {
+                        changed_any |= editable_field(ui, field, &mut data, "edit_fields");
+                    }
+                    if changed_any {
+                        self.edits.insert(
+                            idx,
+                            crate::card::ChunkEdit {
+                                data,
+                                spec: spec_after,
+                            },
+                        );
+                    }
+                    ui.add_space(4.0);
+                    ui.weak(
+                        "Tags, lorebook/worldbook entries and extensions are not editable here.",
+                    );
+                });
+                if force_top {
+                    ui.ctx()
+                        .data_mut(|d| d.remove::<egui::containers::scroll_area::State>(scroll_id));
+                    ui.ctx().input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+                    self.scroll_pin = self.scroll_pin.saturating_sub(1);
+                    ui.ctx().request_repaint();
+                }
+            });
+    }
+
+    fn image_panel(&mut self, ui: &mut egui::Ui) {        egui::CentralPanel::default().show(ui, |ui| {
             let outer = ui.available_rect_before_wrap();
             let texture = self.texture_for(ui);
             let path = self.files.get(self.index).cloned();
@@ -880,6 +1217,113 @@ fn selectable_text(ui: &mut egui::Ui, text: &str) {
     );
 }
 
+/// One editable field block (PLAN2.md, Editing): inline widgets writing
+/// straight into the chunk's data JSON. Returns whether anything
+/// changed this frame.
+fn editable_field(
+    ui: &mut egui::Ui,
+    field: &EditField,
+    data: &mut serde_json::Value,
+    group: &str,
+) -> bool {
+    let mut changed = false;
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.strong(field.label);
+        ui.add_space(2.0);
+        match field.kind {
+            EditKind::Single => {
+                let mut s = edit::get_string(data, field.pointer);
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut s)
+                            .id_salt(egui::IdSalt::new((group, field.pointer))),
+                    )
+                    .changed()
+                {
+                    edit::set_string(data, field.pointer, &s);
+                    changed = true;
+                }
+            }
+            EditKind::Multi => {
+                let mut s = edit::get_string(data, field.pointer);
+                if ui
+                    .add(
+                        egui::TextEdit::multiline(&mut s)
+                            .desired_rows(3)
+                            .id_salt(egui::IdSalt::new((group, field.pointer))),
+                    )
+                    .changed()
+                {
+                    edit::set_string(data, field.pointer, &s);
+                    changed = true;
+                }
+            }
+            EditKind::StList => {
+                // One box, items separated by blank lines (PLAN2.md).
+                let mut text = edit::st_list_to_text(&edit::get_list(data, field.pointer));
+                if ui
+                    .add(
+                        egui::TextEdit::multiline(&mut text)
+                            .desired_rows(3)
+                            .id_salt(egui::IdSalt::new((group, field.pointer))),
+                    )
+                    .changed()
+                {
+                    edit::set_list(data, field.pointer, edit::st_list_from_text(&text));
+                    changed = true;
+                }
+            }
+            EditKind::AiccList => {
+                // One box per item, following the AICC structure; items
+                // can be removed and added (PLAN2.md: AICC list items
+                // follow the AICC specification).
+                let mut items = edit::get_list(data, field.pointer);
+                let mut list_changed = false;
+                let mut i = 0;
+                while i < items.len() {
+                    let mut removed = false;
+                    ui.horizontal(|ui| {
+                        let mut s = items[i].clone();
+                        if ui
+                            .add(
+                                egui::TextEdit::multiline(&mut s)
+                                    .desired_rows(2)
+                                    .id_salt(egui::IdSalt::new((group, field.pointer, i))),
+                            )
+                            .changed()
+                        {
+                            items[i] = s;
+                            list_changed = true;
+                        }
+                        if ui
+                            .small_button("x")
+                            .on_hover_text("Remove this item")
+                            .clicked()
+                        {
+                            items.remove(i);
+                            list_changed = true;
+                            removed = true;
+                        }
+                    });
+                    if !removed {
+                        i += 1;
+                    }
+                }
+                if ui.small_button("+ Add item").clicked() {
+                    items.push(String::new());
+                    list_changed = true;
+                }
+                if list_changed {
+                    edit::set_list(data, field.pointer, items);
+                    changed = true;
+                }
+            }
+        }
+    });
+    ui.add_space(4.0);
+    changed
+}
+
 pub fn run() -> eframe::Result {
     let args = Cli::parse();
     let files = if args.paths.is_empty() {
@@ -982,6 +1426,9 @@ mod tests {
             last_scroll_id: None,
             pending_dialog: None,
             startup_dialog_done: true,
+            edit_mode: false,
+            edits: BTreeMap::new(),
+            confirm: None,
         };
         viewer.card = Some(first);
         viewer

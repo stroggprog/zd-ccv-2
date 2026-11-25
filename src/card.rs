@@ -823,6 +823,292 @@ pub fn sanitize_file_name(name: &str) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Editing: in-memory chunk edits and the PNG writer (PLAN2.md, Saving)
+// ---------------------------------------------------------------------------
+
+use std::collections::BTreeMap;
+
+/// An in-memory edit of one chunk: the edited character data plus the
+/// spec it should be saved as. V1/V2 chunks upgrade to V3 when edited
+/// (PLAN2.md, Editing), so the spec after an edit may differ from the
+/// chunk's original spec.
+#[derive(Debug, Clone)]
+pub struct ChunkEdit {
+    /// Edited character data (the payload's `data` object).
+    pub data: serde_json::Value,
+    /// The spec to save the chunk as.
+    pub spec: SpecVersion,
+}
+
+impl CardPayload {
+    /// The chunk's keyword after the edit. A chunk upgraded to V3 is
+    /// written as a `ccv3` chunk; AICC keeps the keyword it was
+    /// embedded under; plain V1/V2 keep `chara`.
+    pub fn edited_keyword(&self, edit: &ChunkEdit) -> &'static str {
+        match edit.spec {
+            SpecVersion::V3 => PayloadKind::Ccv3.keyword(),
+            _ => self.kind.keyword(),
+        }
+    }
+
+    /// The full card JSON for the edited chunk, as it will be embedded
+    /// in the saved PNG.
+    ///
+    /// A V3 (or upgraded-to-V3) chunk gets a fresh `chara_card_v3`
+    /// envelope - the original chunk is discarded on upgrade
+    /// (PLAN2.md, Saving). AICC and same-spec chunks keep their
+    /// original envelope with only `data` replaced; a V1 chunk keeps
+    /// its flat shape.
+    pub fn edited_raw(&self, edit: &ChunkEdit) -> serde_json::Value {
+        match edit.spec {
+            SpecVersion::V3 => {
+                let mut raw = match self.raw.as_object() {
+                    Some(map) => map.clone(),
+                    None => serde_json::Map::new(),
+                };
+                raw.insert(
+                    "spec".into(),
+                    serde_json::Value::String("chara_card_v3".into()),
+                );
+                raw.insert(
+                    "spec_version".into(),
+                    serde_json::Value::String("3.0".into()),
+                );
+                raw.insert("data".into(), edit.data.clone());
+                serde_json::Value::Object(raw)
+            }
+            _ => {
+                if self.spec == SpecVersion::V1 {
+                    edit.data.clone()
+                } else {
+                    let mut raw = self.raw.clone();
+                    if let Some(obj) = raw.as_object_mut() {
+                        obj.insert("data".into(), edit.data.clone());
+                    }
+                    raw
+                }
+            }
+        }
+    }
+}
+
+/// CRC-32 (IEEE, as used by PNG).
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xffff_ffff;
+    for &byte in data {
+        crc ^= byte as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// A PNG chunk's byte span and type.
+type ChunkSpan = (usize, usize, [u8; 4]);
+
+/// Walk the chunk spans of a PNG byte stream. CRCs are not verified.
+fn chunk_spans(data: &[u8]) -> Result<Vec<ChunkSpan>, String> {
+    if !data.starts_with(&PNG_SIGNATURE) {
+        return Err("file is not a valid PNG".into());
+    }
+    let mut spans = Vec::new();
+    let mut i = PNG_SIGNATURE.len();
+    while i + 8 <= data.len() {
+        let len = u32::from_be_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]) as usize;
+        let end = i + 8 + len + 4;
+        if end > data.len() {
+            return Err("truncated chunk in PNG stream".into());
+        }
+        let typ = [data[i + 4], data[i + 5], data[i + 6], data[i + 7]];
+        let is_iend = typ == *b"IEND";
+        spans.push((i, end, typ));
+        i = end;
+        if is_iend {
+            break;
+        }
+    }
+    Ok(spans)
+}
+
+fn chunk_bytes(typ: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(body.len() + 12);
+    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    out.extend_from_slice(typ);
+    out.extend_from_slice(body);
+    let mut crc_input = Vec::with_capacity(body.len() + 4);
+    crc_input.extend_from_slice(typ);
+    crc_input.extend_from_slice(body);
+    out.extend_from_slice(&crc32(&crc_input).to_be_bytes());
+    out
+}
+
+/// A fresh `tEXt` chunk carrying a base64-encoded card payload.
+fn card_text_chunk(keyword: &str, payload_b64: &str) -> Vec<u8> {
+    let mut body = keyword.as_bytes().to_vec();
+    body.push(0);
+    body.extend_from_slice(payload_b64.as_bytes());
+    chunk_bytes(b"tEXt", &body)
+}
+
+/// Serialize an edited card payload the way it is embedded in a PNG:
+/// compact JSON, base64-encoded.
+fn encode_payload(value: &serde_json::Value) -> String {
+    STANDARD.encode(value.to_string().as_bytes())
+}
+
+/// Write a PNG with edited chunks, preserving everything else
+/// (PLAN2.md, Saving).
+///
+/// All image chunks, metadata and non-edited character data are
+/// preserved byte-for-byte; only edited payload chunks are replaced
+/// (with fresh `tEXt` chunks). An edited chunk that was not the first
+/// character-data chunk in the file is moved to the front, so
+/// SillyTavern (which reads the first chunk) loads the edited data;
+/// all other character-data chunks follow in their original order. A
+/// chunk upgraded to V3 is discarded and written as a `ccv3` chunk.
+///
+/// `edits` maps payload indices (as in `CardFile::payloads`) to their
+/// edits.
+pub fn write_edited_png(
+    orig: &[u8],
+    file: &CardFile,
+    edits: &BTreeMap<usize, ChunkEdit>,
+) -> Result<Vec<u8>, String> {
+    if edits.is_empty() {
+        return Err("no edits to save".into());
+    }
+    let spans = chunk_spans(orig)?;
+
+    // Classify each span. Payload chunk identity is recovered by
+    // counting text chunks per keyword in file order, matching
+    // CardPayload::chunk_index. Chunks that failed to decode are not in
+    // `payloads` but are still counted, so indices line up.
+    enum Slot<'a> {
+        Other,
+        Payload(usize, &'a CardPayload),
+    }
+    let mut slots: Vec<Slot> = Vec::with_capacity(spans.len());
+    let mut counters: [usize; 2] = [0, 0];
+    for &(start, end, typ) in &spans {
+        let body = &orig[start + 8..end - 4];
+        let slot = match text_chunk_keyword(&typ, body).and_then(|kw| kind_for_keyword(&kw)) {
+            Some(kind) => {
+                let idx = counters[kind as usize];
+                counters[kind as usize] += 1;
+                match file
+                    .payloads
+                    .iter()
+                    .position(|p| p.kind == kind && p.chunk_index == idx)
+                {
+                    Some(payload_idx) => Slot::Payload(payload_idx, &file.payloads[payload_idx]),
+                    None => Slot::Other, // undecodable chunk: preserved as-is
+                }
+            }
+            None => Slot::Other,
+        };
+        slots.push(slot);
+    }
+
+    // The edit insertion point: where the first character-data chunk
+    // sits. Edited chunks are inserted there so they come first.
+    let insertion_at = spans
+        .iter()
+        .zip(&slots)
+        .find(|(_, slot)| matches!(slot, Slot::Payload(..)))
+        .map(|(&(start, _, _), _)| start);
+    let insertion_at = insertion_at.unwrap_or_else(|| {
+        // No character-data chunks at all: insert before IEND.
+        spans
+            .iter()
+            .find(|(_, _, typ)| *typ == *b"IEND")
+            .map(|&(start, _, _)| start)
+            .unwrap_or(orig.len())
+    });
+
+    // Fresh bytes for edited chunks, in file order.
+    let mut edited_bytes: Vec<Vec<u8>> = Vec::new();
+    for (slot, _) in slots.iter().zip(&spans) {
+        if let Slot::Payload(payload_idx, payload) = slot {
+            if let Some(edit) = edits.get(payload_idx) {
+                let json = payload.edited_raw(edit);
+                edited_bytes.push(card_text_chunk(
+                    payload.edited_keyword(edit),
+                    &encode_payload(&json),
+                ));
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(orig.len() + 256);
+    out.extend_from_slice(&PNG_SIGNATURE);
+    for (&(start, end, _), _) in spans.iter().zip(&slots) {
+        if start < insertion_at {
+            out.extend_from_slice(&orig[start..end]);
+        }
+    }
+    for bytes in &edited_bytes {
+        out.extend_from_slice(bytes);
+    }
+    for (slot, &(start, end, _)) in slots.iter().zip(&spans) {
+        if start >= insertion_at {
+            match slot {
+                // Edited chunks were emitted at the insertion point; the
+                // original bytes are dropped (an upgraded chunk is
+                // discarded, per PLAN2.md).
+                Slot::Payload(idx, _) if edits.contains_key(idx) => {}
+                _ => out.extend_from_slice(&orig[start..end]),
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The file stem for saving, with any existing `<type>_<digits>` suffix
+/// removed (PLAN2.md, Saving), so saving an already-saved card again
+/// does not pile up suffixes: `card_st_00` stays `card`.
+pub fn save_base_name(path: &Path, type_tag: &str) -> String {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("card")
+        .to_string();
+    let parts: Vec<&str> = stem.rsplitn(3, '_').collect();
+    // parts = [digits, type_tag, rest] when the suffix matches.
+    if parts.len() == 3
+        && parts[0].chars().all(|c| c.is_ascii_digit())
+        && !parts[0].is_empty()
+        && parts[1].eq_ignore_ascii_case(type_tag)
+    {
+        parts[2].to_string()
+    } else {
+        stem
+    }
+}
+
+/// The default save path next to the source file:
+/// `<name>_<type>_NN.png` with the lowest NN whose file does not exist
+/// yet (00, 01, ...).
+pub fn save_file_path(path: &Path, type_tag: &str) -> PathBuf {
+    let base = save_base_name(path, type_tag);
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut n = 0u32;
+    loop {
+        let digits = if n < 100 {
+            format!("{:02}", n)
+        } else {
+            format!("{}", n)
+        };
+        let candidate = dir.join(format!("{base}_{type_tag}_{digits}.png"));
+        if !candidate.exists() {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1446,5 +1732,193 @@ mod tests {
             .filter(|(k, _)| *k == PayloadKind::Chara)
             .count();
         assert_eq!(chara, 2, "expected two chara chunks in the Alice fixture");
+    }
+
+    // -- editing and saving (Stage 4) ------------------------------------
+
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn edited_chunk_round_trips_through_save() {
+        let orig = png_with(&[text_chunk(
+            "chara",
+            &b64(&card_json("Alice", Some("chara_card_v2"))),
+        )]);
+        let path = temp_file("rt-orig.png", &orig);
+        let card = load(&path);
+
+        let mut data = card.payloads[0].data.clone();
+        data["name"] = serde_json::json!("Alicia");
+        let mut edits = BTreeMap::new();
+        // Editing a V2 chunk upgrades it to V3.
+        edits.insert(0, ChunkEdit { data, spec: SpecVersion::V3 });
+
+        let saved = write_edited_png(&orig, &card, &edits).unwrap();
+        let saved_path = temp_file("rt-saved.png", &saved);
+        let reloaded = load(&saved_path);
+
+        assert_eq!(reloaded.payloads.len(), 1);
+        assert_eq!(reloaded.payloads[0].spec, SpecVersion::V3);
+        assert_eq!(reloaded.payloads[0].kind, PayloadKind::Ccv3);
+        assert_eq!(reloaded.payloads[0].data["name"], "Alicia");
+        assert_eq!(
+            reloaded.payloads[0].raw["spec"],
+            serde_json::json!("chara_card_v3")
+        );
+        assert!(reloaded.warnings.is_empty(), "{:?}", reloaded.warnings);
+    }
+
+    #[test]
+    fn save_preserves_image_and_untouched_chunks() {
+        // [chara A, chara B]: edit only B; A and the image data survive.
+        let a = text_chunk("chara", &b64(&card_json("Alice", Some("chara_card_v2"))));
+        let b = text_chunk("chara", &b64(&card_json("Bella", Some("chara_card_v2"))));
+        let orig = png_with(&[a.clone(), b.clone()]);
+        let path = temp_file("pres-orig.png", &orig);
+        let card = load(&path);
+        assert_eq!(card.payloads.len(), 2);
+
+        // Payload 0 = first chara (Alice); payload 1 = Bella. Edit only
+        // payload 1.
+        let mut data = card.payloads[1].data.clone();
+        data["name"] = serde_json::json!("Bianca");
+        let mut edits = BTreeMap::new();
+        edits.insert(1, ChunkEdit { data, spec: SpecVersion::V2 });
+
+        let saved = write_edited_png(&orig, &card, &edits).unwrap();
+
+        // The untouched chunks survive byte-for-byte.
+        let a_bytes = a.clone();
+        assert!(saved.windows(a_bytes.len()).any(|w| w == a_bytes.as_slice()));
+        // The image data survives byte-for-byte.
+        assert!(saved
+            .windows(b"fake-image-data".len())
+            .any(|w| w == b"fake-image-data"));
+
+        // The edited chunk moved to the front: reloaded payloads are
+        // (both chara, file order) Bianca first, then Alice.
+        let saved_path = temp_file("pres-saved.png", &saved);
+        let reloaded = load(&saved_path);
+        assert_eq!(reloaded.payloads.len(), 2);
+        assert_eq!(reloaded.payloads[0].data["name"], "Bianca");
+        assert_eq!(reloaded.payloads[0].chunk_index, 0);
+        assert_eq!(reloaded.payloads[1].data["name"], "Alice");
+        assert_eq!(reloaded.payloads[1].chunk_index, 1);
+    }
+
+    #[test]
+    fn upgrade_discards_the_original_chunk() {
+        // Two chara chunks; the second (Bella) is upgraded to V3. The
+        // original chara chunk for Bella is discarded; Alice survives.
+        let a = text_chunk("chara", &b64(&card_json("Alice", Some("chara_card_v2"))));
+        let b = text_chunk("chara", &b64(&card_json("Bella", Some("chara_card_v2"))));
+        let orig = png_with(&[a, b]);
+        let path = temp_file("upg-orig.png", &orig);
+        let card = load(&path);
+
+        let mut data = card.payloads[1].data.clone();
+        data["name"] = serde_json::json!("Bianca");
+        let mut edits = BTreeMap::new();
+        edits.insert(1, ChunkEdit { data, spec: SpecVersion::V3 });
+
+        let saved = write_edited_png(&orig, &card, &edits).unwrap();
+        let saved_path = temp_file("upg-saved.png", &saved);
+        let reloaded = load(&saved_path);
+
+        // ccv3 first (Bianca), then the untouched chara (Alice).
+        assert_eq!(reloaded.payloads.len(), 2);
+        assert_eq!(reloaded.payloads[0].spec, SpecVersion::V3);
+        assert_eq!(reloaded.payloads[0].data["name"], "Bianca");
+        assert_eq!(reloaded.payloads[1].spec, SpecVersion::V2);
+        assert_eq!(reloaded.payloads[1].data["name"], "Alice");
+    }
+
+    #[test]
+    fn aicc_edit_keeps_its_spec_and_keyword() {
+        let json = serde_json::json!({
+            "spec": "aicc_card", "spec_version": "1.0",
+            "id": "6b1f2d0e-93a4-4c7e-b5d8-2f1a0c9e7d42",
+            "data": {"name": "Ines", "personality": {"core": "wry"}}
+        })
+        .to_string();
+        let orig = png_with(&[text_chunk("chara", &b64(&json))]);
+        let path = temp_file("aicc-orig.png", &orig);
+        let card = load(&path);
+        assert_eq!(card.payloads[0].spec, SpecVersion::Aicc);
+
+        let mut data = card.payloads[0].data.clone();
+        data["name"] = serde_json::json!("Ines Varga");
+        let mut edits = BTreeMap::new();
+        edits.insert(0, ChunkEdit { data, spec: SpecVersion::Aicc });
+
+        let saved = write_edited_png(&orig, &card, &edits).unwrap();
+        let saved_path = temp_file("aicc-saved.png", &saved);
+        let reloaded = load(&saved_path);
+        assert_eq!(reloaded.payloads.len(), 1);
+        assert_eq!(reloaded.payloads[0].spec, SpecVersion::Aicc);
+        assert_eq!(reloaded.payloads[0].data["name"], "Ines Varga");
+        assert_eq!(
+            reloaded.payloads[0].raw["id"],
+            serde_json::json!("6b1f2d0e-93a4-4c7e-b5d8-2f1a0c9e7d42")
+        );
+        assert_eq!(reloaded.payloads[0].raw["spec"], serde_json::json!("aicc_card"));
+    }
+
+    #[test]
+    fn save_base_name_strips_existing_suffix() {
+        assert_eq!(save_base_name(Path::new("card_st_00.png"), "st"), "card");
+        assert_eq!(save_base_name(Path::new("card_aicc_07.png"), "aicc"), "card");
+        assert_eq!(save_base_name(Path::new("card.png"), "st"), "card");
+        assert_eq!(save_base_name(Path::new("card.png"), "aicc"), "card");
+        // A name that merely ends in digits is kept.
+        assert_eq!(save_base_name(Path::new("unit_42.png"), "st"), "unit_42");
+        // The other format's suffix is not stripped.
+        assert_eq!(
+            save_base_name(Path::new("card_st_00.png"), "aicc"),
+            "card_st_00"
+        );
+    }
+
+    #[test]
+    fn save_file_path_finds_a_free_slot() {
+        let dir = std::env::temp_dir().join(format!(
+            "zd-ccv-savepath-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("hero.png");
+        std::fs::write(&src, b"png").unwrap();
+
+        let first = save_file_path(&src, "st");
+        assert_eq!(first, dir.join("hero_st_00.png"));
+        std::fs::write(&first, b"png").unwrap();
+        let second = save_file_path(&src, "st");
+        assert_eq!(second, dir.join("hero_st_01.png"));
+        std::fs::write(&second, b"png").unwrap();
+        // Re-saving an already-saved card: the base name is filtered.
+        let again = save_file_path(&first, "st");
+        assert_eq!(again, dir.join("hero_st_02.png"));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn writer_rejects_non_png_and_empty_edits() {
+        let card_file = png_with(&[text_chunk(
+            "chara",
+            &b64(&card_json("Alice", Some("chara_card_v2"))),
+        )]);
+        let path = temp_file("rej.png", &card_file);
+        let card = load(&path);
+        assert!(write_edited_png(&card_file, &card, &BTreeMap::new()).is_err());
+        assert!(write_edited_png(b"not a png", &card, &{
+            let mut e = BTreeMap::new();
+            e.insert(
+                0,
+                ChunkEdit { data: card.payloads[0].data.clone(), spec: SpecVersion::V2 },
+            );
+            e
+        })
+        .is_err());
     }
 }

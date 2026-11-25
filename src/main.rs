@@ -1,5 +1,6 @@
 mod app;
 mod card;
+mod edit;
 mod files;
 mod update;
 mod version;
