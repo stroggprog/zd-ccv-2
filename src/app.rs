@@ -74,6 +74,15 @@ enum PendingAction {
     Quit,
 }
 
+/// The in-app "Save File" dialog (PLAN2.md: the user can edit the
+/// filename). The OS save dialogs go through the XDG desktop portal,
+/// whose backends do not reliably honor the starting directory, so the
+/// default full path is prefilled in an egui text field instead.
+struct SaveDialog {
+    /// The editable full path of the file to write.
+    path: String,
+}
+
 /// Frames during which the data panel is pinned to the top after a card
 /// load or chunk switch, so that residual smoothed wheel input (which egui
 /// keeps feeding for several frames after the user scrolls) cannot scroll
@@ -119,6 +128,8 @@ struct Viewer {
     edits: BTreeMap<usize, crate::card::ChunkEdit>,
     /// Action awaiting the unsaved-changes confirmation.
     confirm: Option<PendingAction>,
+    /// The in-app save dialog, while open.
+    save_dialog: Option<SaveDialog>,
 }
 
 impl Viewer {
@@ -154,6 +165,7 @@ impl Viewer {
             edit_mode: false,
             edits: BTreeMap::new(),
             confirm: None,
+            save_dialog: None,
         };
         viewer.reload_card();
         viewer
@@ -220,7 +232,8 @@ impl Viewer {
     }
 
     /// Save all edited chunks of the displayed card to a new file,
-    /// never the original (PLAN2.md, Saving).
+    /// never the original (PLAN2.md, Saving). Opens the in-app save
+    /// dialog with the default `<name>_<type>_NN.png` path prefilled.
     fn save_file(&mut self, ui: &mut egui::Ui) {
         let Some(card) = self.card.as_ref() else {
             return;
@@ -235,27 +248,30 @@ impl Viewer {
         let tag = if spec == crate::card::SpecVersion::Aicc { "aicc" } else { "st" };
 
         let default_path = crate::card::save_file_path(&card.path, tag);
-        let chosen = rfd::FileDialog::new()
-            .set_title("Save edited card as a new file")
-            .set_directory(
-                default_path
-                    .parent()
-                    .unwrap_or(std::path::Path::new(".")),
-            )
-            .set_file_name(
-                default_path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("card_st_00.png"),
-            )
-            .save_file();
-        let Some(mut chosen) = chosen else {
-            return; // user cancelled
+        self.save_dialog = Some(SaveDialog {
+            path: default_path.display().to_string(),
+        });
+        ui.ctx().request_repaint();
+    }
+
+    /// Write the edits to `chosen`. Falls back to the default name when
+    /// the user points at the original file, and bumps the digits when
+    /// the chosen file already exists (PLAN2.md, Saving).
+    fn save_to(&mut self, mut chosen: PathBuf, ui: &mut egui::Ui) {
+        let Some(card) = self.card.as_ref() else {
+            return;
         };
-        if chosen == card.path {
-            // Never overwrite the original: fall back to the default
-            // incremented name.
-            chosen = default_path;
+        let idx = self.display_chunk.min(card.payloads.len().saturating_sub(1));
+        let spec = card.payloads[idx].spec;
+        let tag = if spec == crate::card::SpecVersion::Aicc { "aicc" } else { "st" };
+
+        if chosen == card.path || chosen.exists() {
+            // Never overwrite the original; increment the digits when
+            // the chosen file already exists.
+            chosen = crate::card::save_file_path(&chosen, tag);
+            if chosen == card.path {
+                chosen = crate::card::save_file_path(&card.path, tag);
+            }
         }
 
         let outcome = std::fs::read(&card.path)
@@ -264,20 +280,77 @@ impl Viewer {
             .and_then(|bytes| std::fs::write(&chosen, bytes).map_err(|e| e.to_string()));
         match outcome {
             Ok(()) => {
-                self.status =
-                    Some((format!("Saved: {}", chosen.display()), false));
+                self.status = Some((format!("Saved: {}", chosen.display()), false));
                 // The edits are committed; restore data is destroyed.
                 self.edits.clear();
                 self.edit_mode = false;
             }
             Err(e) => {
-                self.status = Some((
-                    format!("Save to {} failed: {e}", chosen.display()),
-                    true,
-                ));
+                self.status =
+                    Some((format!("Save to {} failed: {e}", chosen.display()), true));
             }
         }
         ui.ctx().request_repaint();
+    }
+
+    /// The in-app save dialog: the full path prefilled and editable,
+    /// with a reminder that the original is never overwritten. Escape
+    /// or a click outside cancels.
+    fn save_modal(&mut self, ui: &mut egui::Ui) {
+        let Some(source) = self.card.as_ref().map(|c| c.path.clone()) else {
+            self.save_dialog = None;
+            return;
+        };
+        let mut result: Option<Option<PathBuf>> = None;
+        if let Some(dialog) = self.save_dialog.as_mut() {
+            let response = egui::Modal::new(ui.make_persistent_id("save_modal")).show(
+                ui.ctx(),
+                |ui| {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(4.0);
+                        ui.strong("Save edited card as a new file");
+                        ui.label(format!(
+                            "The original ({}) is never overwritten.",
+                            source.display()
+                        ));
+                        ui.add_space(8.0);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut dialog.path)
+                                .desired_width(380.0),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(
+                                    !dialog.path.trim().is_empty(),
+                                    egui::Button::new("Save"),
+                                )
+                                .clicked()
+                            {
+                                result = Some(Some(PathBuf::from(dialog.path.trim())));
+                                ui.close();
+                            }
+                            if ui.button("Cancel").clicked() {
+                                result = Some(None);
+                                ui.close();
+                            }
+                        });
+                        ui.add_space(4.0);
+                    });
+                },
+            );
+            if result.is_none() && response.should_close() {
+                result = Some(None);
+            }
+        }
+        match result {
+            Some(None) => self.save_dialog = None,
+            Some(Some(path)) => {
+                self.save_dialog = None;
+                self.save_to(path, ui);
+            }
+            None => {}
+        }
     }
 
     /// Run an action that discards unsaved changes, asking for
@@ -383,6 +456,17 @@ impl eframe::App for Viewer {
         apply_theme(ui.ctx(), self);
         self.poll_update(ui);
 
+        // Intercept the OS close button (the X) while the card has
+        // unsaved changes: cancel the close and ask for confirmation
+        // first (PLAN2.md, unsaved-changes warning on exit).
+        let close_requested = ui.input(|i| i.viewport().close_requested());
+        if close_requested && self.dirty() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.confirm.is_none() {
+                self.confirm = Some(PendingAction::Quit);
+            }
+        }
+
         egui::Panel::top("menubar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
@@ -454,6 +538,7 @@ impl eframe::App for Viewer {
         self.image_panel(ui);
         self.about_modal(ui);
         self.confirm_modal(ui);
+        self.save_modal(ui);
 
         if let Some(kind) = self.pending_dialog.take() {
             match kind {
@@ -1429,6 +1514,7 @@ mod tests {
             edit_mode: false,
             edits: BTreeMap::new(),
             confirm: None,
+            save_dialog: None,
         };
         viewer.card = Some(first);
         viewer

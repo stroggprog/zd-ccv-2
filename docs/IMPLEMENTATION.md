@@ -173,6 +173,17 @@ round-trip, byte preservation, edited-chunk-first ordering, upgrade
 discards original, AICC spec/keyword retention, naming slots,
 edit.rs pointer/list helpers). Built as 2.0.6.
 
+Corrections after manual testing (user report, built as 2.0.7):
+the OS save dialog (rfd goes through the XDG desktop portal on Linux)
+did not open in the source file's folder, so Save File now uses an
+in-app egui dialog with the full default path (`<name>_<type>_NN.png`
+next to the source) prefilled and editable - deterministic across
+desktops; pointing it at the original or an existing file falls back
+to the incremented default per PLAN2.md. The OS close button (X) is
+now intercepted while the card is dirty via
+`ViewportCommand::CancelClose` and routed into the same
+unsaved-changes confirmation as the Quit menu item.
+
 ## Stage 5 - Load JSON, Load Image, lorebook loading
 
 - Load JSON: auto-detect V1/V2/V3/AICC card JSON and lorebook JSON;
