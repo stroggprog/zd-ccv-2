@@ -39,10 +39,10 @@ Parsing rules:
    (case-insensitive) is `chara` or `ccv3`.
 2. Base64-decode each payload and parse it as JSON. A chunk that fails
    either step is reported as a warning block; the image is still shown.
- 3. When both `ccv3` and `chara` chunks are present, `ccv3` takes precedence
+3. When both `ccv3` and `chara` chunks are present, `ccv3` takes precedence
     (per the Character Card V3 spec). The displayed default follows this
     order: `ccv3` first, then `chara`.
- 4. Duplicate chunks of the same keyword are common (real-world files carry
+4. Duplicate chunks of the same keyword are common (real-world files carry
     two `chara` chunks) and may legitimately hold different data, since
     SillyTavern reads only the *first* `chara` chunk while other tools may
     append a second one. The viewer keeps every chunk, defaults to the one
@@ -50,9 +50,9 @@ Parsing rules:
     offers a dropdown so the user can select which chunk to display. A chunk
     that fails to decode is skipped with a warning; the rest remain
     selectable.
- 5. V1 cards are flat JSON without a `spec` wrapper; they are normalized to
+5. V1 cards are flat JSON without a `spec` wrapper; they are normalized to
     the V2 field model and labeled as V1.
- 6. AICC cards (`spec: "aicc_card"`) are labeled as "AICC Card" and
+6. AICC cards (`spec: "aicc_card"`) are labeled as "AICC Card" and
     rendered from their native nested structure (see below).
 
 ## Input handling

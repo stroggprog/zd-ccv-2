@@ -1,0 +1,141 @@
+# zd-ccv-2 implementation plan
+
+This file describes the staged build order for implementing PLAN.md (the
+v1 viewer) and PLAN2.md (the v2 editing features). The application is
+runnable at the end of every stage, and each stage is committed
+separately so the build-bump convention (PLAN.md, Versioning) applies
+per stage. The version starts at 2.0.0 with the first build.
+
+The guiding principle: front-load the card model and the PNG writer,
+and validate them against `samples/` before much UI exists. The parser
+is the most testable part and the writer is the riskiest; both are
+foundations that every later stage trusts.
+
+## Progress tracking
+
+This file is the living progress record; the specs (`PLAN.md`,
+`PLAN2.md`) stay stable. Each stage heading gets a status line updated
+as work proceeds:
+
+    Status: planned | in progress | complete
+
+followed, once work on the stage has started, by short notes of what
+was built and any deviations from the specs (with the reason). A stage
+is "complete" only when it builds, `cargo test` passes, and the work is
+committed and pushed. Requirements themselves are never restated here -
+refer to PLAN.md/PLAN2.md instead, so there is only ever one copy of a
+requirement.
+
+## Stage 1 - Skeleton and plumbing
+
+- Cargo project with `eframe`/`egui`; window opens, closes cleanly.
+- Menu bar (File: Open Files..., Open Folder..., Save File, About,
+  Quit) and toolbar shell.
+- Theme selector (System / Light / Dark) with persistence through
+  eframe storage; `dark-light` detection for System mode.
+- CLI argument handling: any number of files/folders; `.png`
+  (case-insensitive) only; recursive folder scan; native folder picker
+  when no arguments (`rfd`).
+- `src/version.rs` with the `Version` struct (major.minor.build =
+  2.0.0), mirrored in `Cargo.toml`, plus the
+  `cargo_manifest_version_stays_in_sync` unit test.
+
+## Stage 2 - Card model and parser (no GUI dependencies)
+
+- `src/card.rs`: PNG signature check, chunk walk, `tEXt`/`iTXt`/`zTXt`
+  collection for `chara`/`ccv3` keywords (case-insensitive), base64 +
+  JSON decode, undecodable chunks kept as warnings.
+- Spec detection: V1 (flat, normalized to the V2 model), V2, V3
+  (ccv3 precedence), AICC (`spec: "aicc_card"`).
+- Duplicate-chunk handling per PLAN.md parsing rules (first of the
+  highest-precedence keyword is the default; all chunks selectable).
+- Unit tests against `samples/` (ccv2, mix, rin sample sets),
+  including a parse-serialize-compare harness for round-trip checking
+  of card data. The Stage 4 PNG writer plugs into this harness.
+
+## Stage 3 - Viewer complete (v1 feature parity)
+
+- Left panel: portrait scaled to fit, mouse wheel zoom, scroll when
+  zoomed.
+- Right panel: field blocks in spec order for SillyTavern cards
+  (including V3-only fields) and AICC cards; "not set" blocks for
+  empty/absent fields; warning blocks first; scroll pinning after
+  card/chunk switches.
+- Embedded chunk dropdown ("chara 1 of 2 (Character Card V2)") with
+  SillyTavern-default selection.
+- Export Character / Export Lorebook / Export All per PLAN.md
+  (including AICC worldbook mapping and the lorebook name fallback),
+  with the status bar.
+- About dialog: version, description, repository hyperlink
+  (`http://nas3:3000/phil/zd-ccv-2`), "Check 4 Update" fetching
+  `http://nas3:3000/phil/zd-ccv-2/raw/branch/main/Cargo.toml` on a
+  background thread (`ureq` + rustls, 10 s timeout, 64 KiB read
+  limit), outcomes mirrored to the status bar.
+
+## Stage 4 - Edit model, Edit Fields, Save, Restore
+
+- In-memory editable card state keyed by chunk; per-card dirty flag;
+  all-chunks-committed-on-save semantics.
+- Edit Fields mode: inline single-line fields and multiline boxes;
+  V1/V2 chunks upgraded to V3 on first edit (an edit in itself);
+  tags and lorebook/worldbook entries not editable; ST lists as one
+  box with blank-line separation; AICC list items per AICC spec.
+- PNG writer (the critical piece): preserve all non-text chunks
+  byte-for-byte; strip/replace the edited `chara`/`ccv3` payload
+  chunks; write `tEXt` before `IEND`; move an edited non-first chunk
+  to the front; discard the original chunk after a V3 upgrade.
+- Save File: `<name>_<type>_NN.png` next to the source (name editable
+  by the user, existing files incremented); `<name>` filtered of any
+  existing `<type>_<digits>` suffix; new files use a user-provided
+  name. ST saves ST chunks only, AICC saves AICC chunks only; chunk
+  order preserved (ST first).
+- Restore: undo unsaved changes; destroyed by saving; for new cards
+  returns to the just-created state.
+- Toolbar Save File / Restore buttons with the PLAN2.md appearance and
+  disappearance rules; unsaved-changes warnings (exit program, switch
+  card, create new card, Load JSON, Load Image; not Restore itself).
+
+## Stage 5 - Load JSON, Load Image, lorebook loading
+
+- Load JSON: auto-detect V1/V2/V3/AICC card JSON and lorebook JSON;
+  card JSON replaces the displayed chunk; invalid JSON rejected with a
+  modal warning.
+- Lorebook loading: replaces the displayed chunk's book wholesale
+  (`character_book` for ST chunks; `world.worldbook_name` +
+  `worldbook_entries` for AICC chunks); all three on-disk shapes
+  auto-detected; standalone ST world info entries (`key`,
+  `keysecondary`) mapped to `keys`/`secondary_keys`; entry fields
+  otherwise untouched.
+- Load Image: any PNG; the replacement image's own chara chunks
+  stripped; in-memory only until Save. Implemented via the PLAN2.md
+  note's path: export the (edited) data, build a new card around the
+  new image, import the exported JSON - the PNG writer only ever
+  handles the "new image + JSON chunks" shape.
+
+## Stage 6 - Conversions
+
+- AICC -> ST: fold per `samples/rin/card-format.md` (labeled sections;
+  `world` -> `character_book`; depth prompt to
+  `extensions.depth_prompt`; `group_only_greetings` and
+  `char_ui_name` dropped).
+- ST -> AICC: the flat reverse mapping (PLAN2.md table), no unfolding
+  of labeled sections; ST-only fields under `extensions.zd_ccv`
+  (named sub-keys; round-trip restorable); envelope per AICC spec
+  (fresh UUID `id`, blank-not-null fields, `personality` always an
+  object).
+- Round-trip tests: ST->AICC->ST must be lossless on the mapped
+  fields; AICC->ST->AICC must match the documented merge behaviour.
+- Conversions are unsaved edits, ready for further editing.
+
+## Stage 7 - New Character and polish
+
+- New Character ST / AICC: PNG required (own chara chunks stripped);
+  start from a blank STv3 chunk, a blank AICC chunk, or a JSON load;
+  inserted directly after the current file, current file unloaded
+  (edits lost; reload-from-disk on return), selection advances.
+- Unrecoverable-data confirmation when discarding an unsaved new card.
+- Disabled menu states when nothing to act on; status bar messages for
+  every edit action; keyboard shortcuts (menu items per egui
+  conventions, tab through fields, ctrl-left/ctrl-right card
+  navigation).
+- Final v2.0.0 build-bump commit.
