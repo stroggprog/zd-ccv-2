@@ -60,6 +60,7 @@ const ST_FIELDS: &[EditField] = &[
         label: "Character version",
         kind: EditKind::Single,
     },
+    EditField { pointer: "/tags", label: "Tags", kind: EditKind::AiccList },
 ];
 
 const AICC_FIELDS: &[EditField] = &[
@@ -144,6 +145,7 @@ const AICC_FIELDS: &[EditField] = &[
     EditField { pointer: "/metadata/creator", label: "Creator", kind: EditKind::Single },
     EditField { pointer: "/metadata/notes", label: "Creator notes", kind: EditKind::Multi },
     EditField { pointer: "/metadata/version", label: "Card version", kind: EditKind::Single },
+    EditField { pointer: "/metadata/tags", label: "Tags", kind: EditKind::AiccList },
 ];
 
 /// The editable fields for a spec. ST chunks are always edited as V3
@@ -451,8 +453,8 @@ mod tests {
         let pointers: Vec<_> = fields.iter().map(|f| f.pointer).collect();
         assert!(pointers.contains(&"/name"));
         assert!(pointers.contains(&"/alternate_greetings"));
-        // Tags and lorebook are not editable.
-        assert!(!pointers.contains(&"/tags"));
+        assert!(pointers.contains(&"/tags"));
+        // Lorebook and extensions are not editable.
         assert!(!pointers.contains(&"/character_book"));
         assert!(!pointers.contains(&"/extensions"));
     }
@@ -464,8 +466,8 @@ mod tests {
         assert!(pointers.contains(&"/personality/core"));
         assert!(pointers.contains(&"/dialogue/greetings"));
         assert!(pointers.contains(&"/metadata/char_ui_name"));
+        assert!(pointers.contains(&"/metadata/tags"));
         // Not editable.
-        assert!(!pointers.contains(&"/metadata/tags"));
         assert!(!pointers.contains(&"/world/worldbook_entries"));
     }
 

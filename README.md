@@ -8,7 +8,13 @@ zd-ccv-2 is a rebuild of [zd-ccv](https://github.com/stroggprog/zd-ccv)
 (v1: a viewer) with the version 2 editing and creation features on
 top. The specifications live in `docs/PLAN.md` (viewer),
 `docs/PLAN2.md` (editing) and `docs/IMPLEMENTATION.md` (build order
-and progress tracker).
+and progress tracker). The source of truth for the current state of
+the application is `docs/IMPLEMENTATION.md`.
+
+Note: This is not a fork of zd-ccv. Some code was harvested from it,
+but on the whole this was a rebuild using the same specification.
+
+Disclaimer: this program was vibe coded.
 
 ## Features
 
@@ -45,8 +51,8 @@ and progress tracker).
 - Edit Fields mode: the displayed chunk's fields become inline
   widgets - single-line fields, multiline boxes (vertically
   resizable, width fixed to the panel), ST lists as one box with
-  blank-line separation, AICC lists as per-item boxes with
-  add/remove. Tags, lorebook/worldbook entries and extensions are
+  blank-line separation, tags and AICC lists as per-item boxes with
+  add/remove. Lorebook/worldbook entries and extensions are
   not editable.
 - SillyTavern V1/V2 chunks upgrade to V3 when edited (all V3 fields
   available); the upgrade itself is an edit, so a V2 card can be
@@ -98,12 +104,11 @@ The binary is `target/release/zd-ccv2`.
 
 ```sh
 zd-ccv2                    # opens a folder picker
-zd-ccv2 path/to/card.png   # open one card
-zd-ccv2 path/to/folder     # open all .png cards directly in the folder
-zd-ccv2 --version
+zd-ccv2 path/to/card.png   # open one card (multiple cards can be specified)
+zd-ccv2 path/to/folder     # open all .png cards directly in the folder (multiple folders can be specified)
+zd-ccv2 --version          # or -V (uppercase)
+zd-ccv2 --help             # or -h
 ```
-
-`install.sh` copies the release binary to `~/bin/`.
 
 ## Tests
 

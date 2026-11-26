@@ -18,7 +18,7 @@ These are additional specifications for adding new functionality
 - Currently, the user selects the chunk that is displayed from a drop-down. Only the displayed chunk can be edited, but after editing a chunk, the user can switch to another chunk and edit that before saving, and when saving will commit all edited chunks.
 - Editing is performed when 'Edit Fields' is selected from the menu. Displayed fields will be replaced with inline edit fields and multiline edit boxes.
 - SillyTavern V1 and V2 card chunks are upgraded to V3 when editing so all v3 fields are available (this upgrade effectively constitutes an edit so can be saved immediately allowing the user a simple way to upgrade cards)
-- tags are not editable
+- tags are editable as per-item lists in both formats
 - lorebook/worldbook entries are not editable
 - AICC editable items containing a list (e.g. mes_example) follow AICC specification
 - ST editable items containing a list (e.g. alternate_greetings) are a single box with items separated by blank lines

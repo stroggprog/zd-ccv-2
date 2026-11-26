@@ -383,3 +383,11 @@ sizes from 2.0.19 persisted in egui's saved state and the computed
 default overshot; the container now starts at one row and
 auto-expands to the edit box's exact natural height, and the
 container id is versioned so stale persisted sizes are discarded.
+
+Tags editable (user request, built as 2.0.23): tags were excluded
+from editing by an early PLAN2.md line ("tags are not editable");
+both formats define tags as a plain string list, so they are now
+editable as per-item lists (ST `/tags` and AICC `metadata.tags`)
+- one box per tag with add/remove, which suits short labels better
+than the blank-line box used for alternate greetings. PLAN2.md and
+README updated.

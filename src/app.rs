@@ -2069,7 +2069,7 @@ impl Viewer {
                     }
                     ui.add_space(4.0);
                     ui.weak(
-                        "Tags, lorebook/worldbook entries and extensions are not editable here.",
+                        "Lorebook/worldbook entries and extensions are not editable here.",
                     );
                 });
                 if force_top {
