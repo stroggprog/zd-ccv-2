@@ -16,11 +16,16 @@ use crate::edit::{self, EditKind, EditField};
 #[derive(Parser, Debug)]
 #[command(
     name = "zd-ccv",
-    version, // compile-time Cargo.toml version, kept in sync with
-             // version.rs by cargo_manifest_version_stays_in_sync
+    version, // sets the version string; the built-in -V flag is
+             // disabled so a lowercase -v can be defined below
+    disable_version_flag = true,
     about = "Viewer and editor for SillyTavern and AICC character cards"
 )]
 pub struct Cli {
+    /// Print version
+    #[arg(short = 'v', long = "version", action = clap::ArgAction::Version)]
+    version_flag: (),
+
     /// Card PNG files or folders to open; only `.png` files are loaded
     /// (folders contribute their direct files, subfolders are not
     /// traversed). Without arguments a folder picker opens at startup.

@@ -391,3 +391,7 @@ editable as per-item lists (ST `/tags` and AICC `metadata.tags`)
 - one box per tag with add/remove, which suits short labels better
 than the blank-line box used for alternate greetings. PLAN2.md and
 README updated.
+
+CLI version flag (user request, built as 2.0.24): the lowercase
+`-v` is the short version flag (clap's built-in `-V` disabled) for
+consistency with `-h`.
