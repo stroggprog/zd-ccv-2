@@ -412,3 +412,7 @@ Window title (user report, built as 2.0.26): the window title, About
 heading and clap command name now say `zd-ccv2`; the eframe storage
 identity is pinned via `ViewportBuilder::with_app_id("zd-ccv")` so
 persisted state (theme) survives the rename.
+
+About moved to the Help menu (user request, built as 2.0.27):
+separated from the two format links by a separator; File menu now
+goes Open Files..., Open Folder..., Save File, Quit. PLAN.md updated.

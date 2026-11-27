@@ -74,11 +74,12 @@ Parsing rules:
 ## UI layout
 
 - Top: a simple menu bar with the options File (Open Files..., Open
-  Folder..., About, Quit), Edit (added in version 2, see
+  Folder..., Save File, Quit), Edit (added in version 2, see
   docs/PLAN2.md), and Help (AICC format - opens
   `https://rin.chat/card-format/` in the system web browser; STv3
   format - opens the SillyTavern Character Card V3 spec,
-  `https://github.com/kwaroran/character-card-spec-v3/blob/main/SPEC_V3.md`). About
+  `https://github.com/kwaroran/character-card-spec-v3/blob/main/SPEC_V3.md`;
+  after a separator: About). About
   opens a modal dialog (centered, dimmed backdrop) showing the
   application name, the version in `major.minor.build` format, a
   one-line description, a hyperlink to the repository that opens the

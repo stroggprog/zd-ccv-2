@@ -1360,11 +1360,6 @@ impl eframe::App for Viewer {
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("About").clicked() {
-                        self.about_open = true;
-                        ui.close();
-                    }
-                    ui.separator();
                     if ui.button("Quit").clicked() {
                         self.request(PendingAction::Quit, ui.ctx());
                         ui.close();
@@ -1477,6 +1472,11 @@ impl eframe::App for Viewer {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(
                             "https://github.com/kwaroran/character-card-spec-v3/blob/main/SPEC_V3.md".to_string(),
                         ));
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("About").clicked() {
+                        self.about_open = true;
                         ui.close();
                     }
                 });
