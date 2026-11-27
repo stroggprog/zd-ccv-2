@@ -131,4 +131,3 @@ AICC/rin, and a mixed set) plus synthetic PNG fixtures.
 - `src/app.rs` - the egui application.
 - `docs/` - the specifications (PLAN.md, PLAN2.md, the AICC format
   reference, IMPLEMENTATION.md).
-- `samples/` - card fixtures used by the tests.
