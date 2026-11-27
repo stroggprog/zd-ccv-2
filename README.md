@@ -106,6 +106,11 @@ The binary is `target/release/zd-ccv2`.
 zd-ccv2                    # opens a folder picker
 zd-ccv2 path/to/card.png   # open one card (multiple cards can be specified)
 zd-ccv2 path/to/folder     # open all .png cards directly in the folder (multiple folders can be specified)
+
+# it is possible to name folders and files on the command line
+zd-ccv2 path/to/folder path/to/other/folder path/to/card.png path/to/other/card.png
+
+# display information and quit
 zd-ccv2 --version          # or -v (uppercase)
 zd-ccv2 --help             # or -h
 ```
