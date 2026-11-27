@@ -15,7 +15,7 @@ use crate::edit::{self, EditKind, EditField};
 /// Viewer and editor for SillyTavern and AICC character cards.
 #[derive(Parser, Debug)]
 #[command(
-    name = "zd-ccv",
+    name = "zd-ccv2",
     version, // sets the version string; the built-in -V flag is
              // disabled so a lowercase -v can be defined below
     disable_version_flag = true,
@@ -1608,7 +1608,7 @@ impl Viewer {
         let mut start_check = false;
         let response = egui::Modal::new(modal_id).show(ui.ctx(), |ui| {
             ui.vertical_centered(|ui| {
-                ui.heading("zd-ccv");
+                ui.heading("zd-ccv2");
                 ui.add_space(4.0);
                 ui.label(format!(
                     "Version {}",
@@ -2147,7 +2147,7 @@ impl Viewer {
                         warning_block(ui, &err);
                     } else {
                         ui.centered_and_justified(|ui| {
-                            ui.heading("zd-ccv");
+                            ui.heading("zd-ccv2");
                             ui.weak("Open character cards via File > Open Files... or File > Open Folder...");
                         });
                     }
@@ -2418,11 +2418,16 @@ pub fn run() -> eframe::Result {
     };
 
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1150.0, 720.0]),
+        viewport: egui::ViewportBuilder::default()
+            // Window title; the storage identity (app_id) stays
+            // "zd-ccv" so persisted state (theme) survives the rename.
+            .with_title("zd-ccv2")
+            .with_app_id("zd-ccv")
+            .with_inner_size([1150.0, 720.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "zd-ccv",
+        "zd-ccv2",
         options,
         Box::new(move |cc| Ok(Box::new(Viewer::new(cc, files)))),
     )

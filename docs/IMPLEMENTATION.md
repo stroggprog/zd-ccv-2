@@ -407,3 +407,8 @@ at parse time, never mutated) which the writer matches against. The
 rin-sample sweep now tolerates the user's working files (the AICC
 assertion keys on the `.aicc.` filename marker). Regression test:
 convert AICC -> ST -> save must write the converted chunk.
+
+Window title (user report, built as 2.0.26): the window title, About
+heading and clap command name now say `zd-ccv2`; the eframe storage
+identity is pinned via `ViewportBuilder::with_app_id("zd-ccv")` so
+persisted state (theme) survives the rename.
