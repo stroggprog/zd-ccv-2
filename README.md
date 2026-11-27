@@ -98,7 +98,7 @@ dialogs.
 cargo build --release
 ```
 
-The build produces the `zd-ccv2` executable.
+The application binary is `target/release/zd-ccv2`.
 
 ## Running
 

@@ -33,8 +33,10 @@ user before implementing; do not silently choose an interpretation.
 ## README
 
 Do not mention files or directories that are excluded by `.gitignore`
-(e.g. `install.sh`, `target/`) in `README.md` - the README documents
-what a fresh clone contains and can build.
+(e.g. `install.sh`, `samples/`, `makezips`) in `README.md` - the
+README documents what a fresh clone contains and can build. Exception:
+the build output directory `target/` may be referenced so the README
+can say where the built application binary is.
 
 ## Build and commit rules
 
