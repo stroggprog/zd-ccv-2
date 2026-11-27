@@ -98,7 +98,7 @@ dialogs.
 cargo build --release
 ```
 
-The binary is `target/release/zd-ccv2`.
+The build produces the `zd-ccv2` executable.
 
 ## Running
 
@@ -111,7 +111,7 @@ zd-ccv2 path/to/folder     # open all .png cards directly in the folder (multipl
 zd-ccv2 path/to/folder path/to/other/folder path/to/card.png path/to/other/card.png
 
 # display information and quit
-zd-ccv2 --version          # or -v (uppercase)
+zd-ccv2 --version          # or -v
 zd-ccv2 --help             # or -h
 ```
 
@@ -123,8 +123,10 @@ cargo test
 
 The card parser, PNG writer, conversions and edit models are
 GUI-free modules (`src/card.rs`, `src/edit.rs`, `src/convert.rs`)
-unit tested against the fixtures in `samples/` (SillyTavern V2,
-AICC/rin, and a mixed set) plus synthetic PNG fixtures.
+unit tested with synthetic PNG fixtures, and (when present on the
+machine) with local card fixtures covering SillyTavern V2, AICC/rin
+and a mixed set; the local-fixture tests skip silently if the
+fixtures are absent.
 
 ## Layout
 
