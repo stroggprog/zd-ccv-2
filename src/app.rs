@@ -630,6 +630,7 @@ impl Viewer {
                 };
                 let payload = crate::card::CardPayload {
                     kind,
+                    file_kind: kind,
                     spec: loaded_spec,
                     data,
                     raw: raw.clone(),
@@ -661,6 +662,7 @@ impl Viewer {
                 };
                 let payload = crate::card::CardPayload {
                     kind,
+                    file_kind: kind,
                     spec,
                     data,
                     raw: raw.clone(),
@@ -686,6 +688,7 @@ impl Viewer {
                 };
                 let payload = crate::card::CardPayload {
                     kind,
+                    file_kind: kind,
                     spec,
                     data,
                     raw: raw.clone(),
@@ -2560,6 +2563,40 @@ mod tests {
         ]
     }
 
+    /// Regression: converting an AICC chunk to ST changes the
+    /// payload's `kind` in memory; the PNG writer must still match the
+    /// file's `chara` chunk against the payload (via `file_kind`) and
+    /// write the converted chunk. Without this, the edit was silently
+    /// dropped and the saved file was a copy of the original
+    /// (user report, v2.0.24).
+    #[test]
+    fn convert_to_st_then_save_writes_the_converted_chunk() {
+        let path = std::path::Path::new("samples/test/Queen-Matilda.aicc.png");
+        if !path.is_file() {
+            eprintln!("fixture missing, skip");
+            return;
+        }
+        let mut viewer = make_viewer(vec![path.to_path_buf()]);
+        assert_eq!(
+            viewer.card.as_ref().unwrap().payloads[0].spec,
+            crate::card::SpecVersion::Aicc
+        );
+        viewer.convert_displayed(crate::card::SpecVersion::V3);
+        assert!(viewer.dirty(), "conversion must dirty the card");
+
+        let out = std::env::temp_dir().join(format!("repro-qm-{}.png", std::process::id()));
+        viewer.save_to(out.clone());
+        let saved = crate::card::load(&out);
+        assert_eq!(saved.payloads.len(), 1, "converted chunk replaces the original");
+        assert_eq!(saved.payloads[0].spec, crate::card::SpecVersion::V3);
+        assert_eq!(saved.payloads[0].kind, crate::card::PayloadKind::Ccv3);
+        assert_eq!(
+            saved.payloads[0].data["name"],
+            viewer.card.as_ref().unwrap().payloads[0].data["name"]
+        );
+        std::fs::remove_file(&out).ok();
+    }
+
     #[test]
     fn export_buttons_write_files_next_to_the_card() {
         let dir = std::env::temp_dir().join(format!("zd-ccv-export-{}", std::process::id()));
@@ -2773,6 +2810,7 @@ mod tests {
         let raw = crate::convert::blank_st_raw();
         let payload = crate::card::CardPayload {
             kind: crate::card::PayloadKind::Ccv3,
+            file_kind: crate::card::PayloadKind::Ccv3,
             spec: crate::card::SpecVersion::V3,
             data: raw["data"].clone(),
             raw: raw.clone(),
@@ -3034,3 +3072,4 @@ mod tests {
         std::fs::remove_file(b).ok();
     }
 }
+

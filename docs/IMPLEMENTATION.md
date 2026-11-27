@@ -395,3 +395,15 @@ README updated.
 CLI version flag (user request, built as 2.0.24): the lowercase
 `-v` is the short version flag (clap's built-in `-V` disabled) for
 consistency with `-h`.
+
+Save-after-conversion fix (user report, built as 2.0.25): saving a
+card after Convert to ST/AICC produced a byte-copy of the original
+file with the edit silently dropped. Root cause: `write_edited_png`
+matched file chunks against payloads via the payload's *current*
+`kind`, which conversions and Load JSON mutate (chara -> ccv3); the
+original `chara` chunk then matched nothing and was preserved
+verbatim. `CardPayload` gained `file_kind` (the kind as loaded, set
+at parse time, never mutated) which the writer matches against. The
+rin-sample sweep now tolerates the user's working files (the AICC
+assertion keys on the `.aicc.` filename marker). Regression test:
+convert AICC -> ST -> save must write the converted chunk.
