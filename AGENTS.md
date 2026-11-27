@@ -30,6 +30,12 @@ hierarchy is:
 If a requirement is ambiguous or the specs appear to conflict, ask the
 user before implementing; do not silently choose an interpretation.
 
+## README
+
+Do not mention files or directories that are excluded by `.gitignore`
+(e.g. `install.sh`, `target/`) in `README.md` - the README documents
+what a fresh clone contains and can build.
+
 ## Build and commit rules
 
 - Every build increments the `build` field in `src/version.rs`
