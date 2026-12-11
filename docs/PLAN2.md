@@ -34,12 +34,16 @@ These are additional specifications for adding new functionality
 - Loading a **lorebook** JSON replaces the displayed chunk's own book:
   the `character_book` object for ST chunks (its `name` and `entries`
   replaced wholesale), `world.worldbook_name` + `world.worldbook_entries`
-  for AICC chunks. Entry data is carried over without modifying entry
-  fields; only the container is adapted to the target book's shape
-  (a standalone ST world info file keys its entries by id and uses
-  `key`/`keysecondary`, which are mapped to `keys`/`secondary_keys`).
-  All three on-disk shapes are auto-detected:
+  for AICC chunks. All three on-disk shapes are auto-detected, and
+  entries are converted to the embedded book schema per
+  docs/book_differences.md (`key`/`keysecondary` -> `keys`/
+  `secondary_keys`, `order` -> `insertion_order`, `disable` inverted
+  into `enabled`, `uid` -> `id`, the position integer moved into
+  `extensions.position` with the string-form root position, and the
+  flat World Info fields moved into `extensions` with snake_case
+  names; `addMemo` and `uid` are dropped):
   - AICC world object: `{"worldbook_name": ..., "worldbook_entries": [...]}`
+    (entries already in the book schema, carried over as-is)
   - Embedded character book: `{"name": ..., "entries": [...]}` (V2/V3 list form)
   - Standalone SillyTavern world info: `{"entries": {...}}` (object keyed by entry id)
 - Restore is possible until the edit is saved, at which time the original data saved in memory can be discarded.

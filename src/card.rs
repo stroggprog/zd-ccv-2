@@ -719,38 +719,412 @@ fn aicc_book(data: &serde_json::Value) -> Option<serde_json::Value> {
     }))
 }
 
-/// The embedded lorebook as a standalone JSON document, if present. A
-/// lorebook without a completed `name` gets the character's name
-/// inserted into its `name` field on export. AICC cards store their
-/// lore in `world.worldbook_entries`, which is exported in the
-/// standalone lorebook shape.
-pub fn export_lorebook(payload: &CardPayload) -> Option<String> {
-    if payload.spec == SpecVersion::Aicc {
-        let mut book = aicc_book(&payload.data)?;
-        let unnamed = trimmed_str(book.get("name")).is_none();
-        if unnamed {
-            let character = trimmed_str(payload.data.get("name"))
-                .unwrap_or("lorebook")
-                .to_string();
-            book.as_object_mut()?
-                .insert("name".to_string(), serde_json::Value::String(character));
+/// The embedded `character_book` (also the shape AICC worldbooks use)
+/// as a standalone SillyTavern World Info document (docs/book_world.md,
+/// docs/book_differences.md): `entries` becomes a dictionary keyed by
+/// the stringified entry id, each entry gains a `uid`, and the fields
+/// are converted to the World Info schema - `key`/`keysecondary`/
+/// `order`/`disable` (inverted from `enabled`), the integer prompt
+/// position, and the SillyTavern extension fields moved flat to the
+/// entry root with camelCase names. Book-level metadata (`name`,
+/// `description`, ...) has no World Info home and is dropped.
+pub fn book_to_world_info(book: &serde_json::Value) -> serde_json::Value {
+    let entries: &[serde_json::Value] = book
+        .get("entries")
+        .and_then(|e| e.as_array())
+        .map(|v| v.as_slice())
+        .unwrap_or(&[]);
+    let mut out_entries = serde_json::Map::new();
+    for (i, entry) in entries.iter().enumerate() {
+        let id = entry
+            .get("id")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(i as u64);
+        let mut wi = serde_json::Map::new();
+        wi.insert("uid".into(), serde_json::json!(id));
+        wi.insert(
+            "key".into(),
+            entry.get("keys").cloned().unwrap_or(serde_json::json!([])),
+        );
+        wi.insert(
+            "keysecondary".into(),
+            entry
+                .get("secondary_keys")
+                .cloned()
+                .unwrap_or(serde_json::json!([])),
+        );
+        if let Some(content) = entry.get("content") {
+            wi.insert("content".into(), content.clone());
         }
-        return Some(to_pretty(&book));
+        for same in ["selective", "constant"] {
+            if let Some(value) = entry.get(same) {
+                wi.insert(same.into(), value.clone());
+            }
+        }
+        // The UI title: `comment`, falling back to `name`.
+        let comment = entry
+            .get("comment")
+            .and_then(|v| v.as_str())
+            .or_else(|| entry.get("name").and_then(|v| v.as_str()));
+        if let Some(comment) = comment {
+            wi.insert("comment".into(), serde_json::json!(comment));
+        }
+        // Insertion priority.
+        wi.insert(
+            "order".into(),
+            entry
+                .get("insertion_order")
+                .cloned()
+                .unwrap_or(serde_json::json!(100)),
+        );
+        // Prompt position: the exact integer from extensions wins, the
+        // root string form ("before_char"/"after_char") falls back.
+        let position = entry
+            .pointer("/extensions/position")
+            .and_then(|v| v.as_u64())
+            .filter(|p| *p <= 7)
+            .or_else(|| {
+                entry.get("position").and_then(|v| v.as_str()).and_then(|p| {
+                    (p == "after_char").then_some(1)
+                })
+            })
+            .unwrap_or(0);
+        wi.insert("position".into(), serde_json::json!(position));
+        // Logical inversion: enabled === !disable.
+        let enabled = entry.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+        wi.insert("disable".into(), serde_json::json!(!enabled));
+        // World Info only: displays `comment` as the entry title.
+        wi.insert("addMemo".into(), serde_json::json!(true));
+        // SillyTavern extension fields move flat to the entry root;
+        // most keep their name, the snake_case ones become camelCase.
+        let ext = entry.get("extensions").and_then(|v| v.as_object());
+        let pairs: [(&str, &str); 20] = [
+            ("selectiveLogic", "selectiveLogic"),
+            ("useProbability", "useProbability"),
+            ("probability", "probability"),
+            ("depth", "depth"),
+            ("role", "role"),
+            ("group", "group"),
+            ("vectorized", "vectorized"),
+            ("sticky", "sticky"),
+            ("cooldown", "cooldown"),
+            ("delay", "delay"),
+            ("excludeRecursion", "exclude_recursion"),
+            ("preventRecursion", "prevent_recursion"),
+            ("delayUntilRecursion", "delay_until_recursion"),
+            ("displayIndex", "display_index"),
+            ("groupOverride", "group_override"),
+            ("groupWeight", "group_weight"),
+            ("useGroupScoring", "use_group_scoring"),
+            ("scanDepth", "scan_depth"),
+            ("matchWholeWords", "match_whole_words"),
+            ("automationId", "automation_id"),
+        ];
+        for (wi_name, ext_name) in pairs {
+            if let Some(value) = ext.and_then(|e| e.get(ext_name)) {
+                wi.insert(wi_name.into(), value.clone());
+            }
+        }
+        // caseSensitive comes from extensions, falling back to the
+        // entry-root `case_sensitive` the V2/V3 spec allows.
+        let case_sensitive = ext
+            .and_then(|e| e.get("case_sensitive"))
+            .or_else(|| entry.get("case_sensitive"));
+        if let Some(value) = case_sensitive {
+            wi.insert("caseSensitive".into(), value.clone());
+        }
+        out_entries.insert(id.to_string(), serde_json::Value::Object(wi));
     }
-    let mut book = payload
-        .data
-        .get("character_book")
-        .filter(|b| b.is_object())?
-        .clone();
-    let unnamed = trimmed_str(book.get("name")).is_none();
-    if unnamed {
-        let character = trimmed_str(payload.data.get("name"))
-            .unwrap_or("lorebook")
-            .to_string();
-        book.as_object_mut()?
-            .insert("name".to_string(), serde_json::Value::String(character));
+    serde_json::json!({ "entries": serde_json::Value::Object(out_entries) })
+}
+
+#[cfg(test)]
+mod book_tests {
+    use super::book_to_world_info;
+    use crate::edit::world_info_to_book_entries;
+    use serde_json::json;
+
+    /// The docs' complete World Info entry (docs/book_world.md).
+    fn sample_world_info() -> serde_json::Value {
+        json!({
+            "entries": {
+                "0": {
+                    "uid": 0,
+                    "key": ["Seventh Drainage District", "drainage district"],
+                    "keysecondary": ["flood", "missing"],
+                    "comment": "Location: Seventh Drainage District",
+                    "content": "The Seventh Drainage District was sealed after a flood.",
+                    "constant": false,
+                    "vectorized": false,
+                    "selective": true,
+                    "selectiveLogic": 0,
+                    "addMemo": true,
+                    "order": 100,
+                    "position": 4,
+                    "disable": false,
+                    "excludeRecursion": false,
+                    "preventRecursion": false,
+                    "delayUntilRecursion": false,
+                    "probability": 100,
+                    "useProbability": true,
+                    "depth": 4,
+                    "group": "",
+                    "groupOverride": false,
+                    "groupWeight": 100,
+                    "scanDepth": null,
+                    "caseSensitive": null,
+                    "matchWholeWords": null,
+                    "useGroupScoring": null,
+                    "automationId": "",
+                    "role": null,
+                    "sticky": 0,
+                    "cooldown": 0,
+                    "delay": 0,
+                    "displayIndex": 0
+                }
+            }
+        })
     }
-    Some(to_pretty(&book))
+
+    #[test]
+    fn export_converts_the_embedded_book_to_world_info() {
+        // An embedded book in the shape of docs/book_character.md's
+        // complete example (shortened), with a @ Depth position that
+        // only survives in extensions.
+        let book = json!({
+            "name": "Seventh Drainage District Lore",
+            "description": "World info embedded in character card.",
+            "scan_depth": 4,
+            "token_budget": 500,
+            "recursive_scanning": false,
+            "extensions": {},
+            "entries": [
+                {
+                    "id": 0,
+                    "keys": ["Seventh Drainage District", "drainage district"],
+                    "secondary_keys": ["flood", "missing"],
+                    "comment": "Location: Seventh Drainage District",
+                    "name": "Location: Seventh Drainage District",
+                    "content": "The Seventh Drainage District was sealed after a flood.",
+                    "constant": false,
+                    "selective": true,
+                    "insertion_order": 100,
+                    "enabled": true,
+                    "position": "before_char",
+                    "use_regex": true,
+                    "case_sensitive": false,
+                    "priority": 10,
+                    "extensions": {
+                        "position": 4,
+                        "exclude_recursion": false,
+                        "display_index": 0,
+                        "probability": 100,
+                        "useProbability": true,
+                        "depth": 4,
+                        "selectiveLogic": 0,
+                        "group": "",
+                        "group_override": false,
+                        "group_weight": 100,
+                        "prevent_recursion": false,
+                        "delay_until_recursion": false,
+                        "scan_depth": null,
+                        "match_whole_words": null,
+                        "use_group_scoring": null,
+                        "case_sensitive": null,
+                        "automation_id": "",
+                        "role": 0,
+                        "vectorized": false,
+                        "sticky": 0,
+                        "cooldown": 0,
+                        "delay": 0
+                    }
+                },
+                {
+                    "keys": ["ferry"],
+                    "content": "The Heron is Ines's ferry.",
+                    "enabled": false,
+                    "insertion_order": 90,
+                    "position": "after_char"
+                }
+            ]
+        });
+
+        let wi = book_to_world_info(&book);
+        // Root: entries dictionary only (book metadata dropped).
+        assert!(wi["entries"].is_object(), "{}", wi);
+        assert!(wi.get("name").is_none());
+        assert!(wi.get("description").is_none());
+
+        // Entry 0: uid matches the dict key; WI field names.
+        let e = &wi["entries"]["0"];
+        assert_eq!(e["uid"], json!(0));
+        assert_eq!(e["key"], json!(["Seventh Drainage District", "drainage district"]));
+        assert_eq!(e["keysecondary"], json!(["flood", "missing"]));
+        assert_eq!(e["comment"], json!("Location: Seventh Drainage District"));
+        assert_eq!(e["content"], json!("The Seventh Drainage District was sealed after a flood."));
+        assert_eq!(e["selective"], json!(true));
+        assert_eq!(e["constant"], json!(false));
+        assert_eq!(e["order"], json!(100));
+        assert_eq!(e["disable"], json!(false), "enabled true -> disable false");
+        assert_eq!(e["addMemo"], json!(true));
+        // The @ Depth position survives via the extensions integer.
+        assert_eq!(e["position"], json!(4));
+        // Extension fields move flat, snake_case -> camelCase.
+        assert_eq!(e["excludeRecursion"], json!(false));
+        assert_eq!(e["displayIndex"], json!(0));
+        assert_eq!(e["probability"], json!(100));
+        assert_eq!(e["useProbability"], json!(true));
+        assert_eq!(e["depth"], json!(4));
+        assert_eq!(e["selectiveLogic"], json!(0));
+        assert_eq!(e["role"], json!(0));
+        assert_eq!(e["groupOverride"], json!(false));
+        assert_eq!(e["groupWeight"], json!(100));
+        assert_eq!(e["matchWholeWords"], json!(null));
+        assert_eq!(e["automationId"], json!(""));
+        // use_regex and priority have no World Info home.
+        assert!(e.get("use_regex").is_none());
+        assert!(e.get("priority").is_none());
+
+        // Entry 1 (no id): dict key from the array index; enabled=false
+        // -> disable=true; after_char -> position 1.
+        let e1 = &wi["entries"]["1"];
+        assert_eq!(e1["uid"], json!(1));
+        assert_eq!(e1["disable"], json!(true));
+        assert_eq!(e1["position"], json!(1));
+        assert_eq!(e1["order"], json!(90));
+        // Required World Info fields get defaults.
+        assert_eq!(e1["key"], json!(["ferry"]));
+        assert_eq!(e1["addMemo"], json!(true));
+    }
+
+    #[test]
+    fn import_converts_world_info_to_the_book_schema() {
+        let loaded = world_info_to_book_entries(&sample_world_info()["entries"]);
+        assert_eq!(loaded.len(), 1);
+        let e = &loaded[0];
+
+        assert_eq!(e["id"], json!(0));
+        assert_eq!(e["keys"], json!(["Seventh Drainage District", "drainage district"]));
+        assert_eq!(e["secondary_keys"], json!(["flood", "missing"]));
+        assert_eq!(e["content"], json!("The Seventh Drainage District was sealed after a flood."));
+        assert_eq!(e["comment"], json!("Location: Seventh Drainage District"));
+        assert_eq!(e["selective"], json!(true));
+        assert_eq!(e["constant"], json!(false));
+        assert_eq!(e["insertion_order"], json!(100));
+        assert_eq!(e["enabled"], json!(true), "disable false -> enabled true");
+        assert_eq!(e["use_regex"], json!(true));
+        // Root string form + exact integer in extensions.
+        assert_eq!(e["position"], json!("before_char"));
+        assert_eq!(e["extensions"]["position"], json!(4));
+        // Flat World Info fields move into extensions, camelCase ->
+        // snake_case; nulls are dropped.
+        assert_eq!(e["extensions"]["exclude_recursion"], json!(false));
+        assert_eq!(e["extensions"]["display_index"], json!(0));
+        assert_eq!(e["extensions"]["probability"], json!(100));
+        assert_eq!(e["extensions"]["useProbability"], json!(true));
+        assert_eq!(e["extensions"]["depth"], json!(4));
+        assert_eq!(e["extensions"]["selectiveLogic"], json!(0));
+        // role is null in the World Info fixture: dropped, not copied.
+        assert!(e["extensions"].get("role").is_none());
+        assert_eq!(e["extensions"]["group_override"], json!(false));
+        assert_eq!(e["extensions"]["group_weight"], json!(100));
+        assert!(e["extensions"].get("scan_depth").is_none(), "null fields are dropped");
+        assert!(e["extensions"].get("case_sensitive").is_none());
+        // addMemo and uid have no book home.
+        assert!(e.get("addMemo").is_none());
+        assert!(e.get("uid").is_none());
+    }
+
+    #[test]
+    fn world_info_book_world_info_round_trips() {
+        let wi = sample_world_info();
+        let book_entries = world_info_to_book_entries(&wi["entries"]);
+        let book = json!({"name": "Lore", "entries": book_entries});
+        let back = book_to_world_info(&book);
+
+        let original = &wi["entries"]["0"];
+        let restored = &back["entries"]["0"];
+        for key in [
+            "uid",
+            "key",
+            "keysecondary",
+            "comment",
+            "content",
+            "constant",
+            "selective",
+            "selectiveLogic",
+            "addMemo",
+            "order",
+            "position",
+            "disable",
+            "excludeRecursion",
+            "preventRecursion",
+            "delayUntilRecursion",
+            "probability",
+            "useProbability",
+            "depth",
+            "group",
+            "groupOverride",
+            "groupWeight",
+            "automationId",
+            "role",
+            "sticky",
+            "cooldown",
+            "delay",
+            "displayIndex",
+        ] {
+            assert_eq!(restored[key], original[key], "field {key} must round trip");
+        }
+    }
+
+    #[test]
+    fn import_defaults_fill_required_book_fields() {
+        // docs/book_world.md's minimal schema: uid, key, content only.
+        let minimal = json!({
+            "0": { "uid": 0, "key": ["primary_trigger"], "content": "Injected prompt payload." }
+        });
+        let loaded = world_info_to_book_entries(&minimal);
+        let e = &loaded[0];
+        assert_eq!(e["id"], json!(0));
+        assert_eq!(e["keys"], json!(["primary_trigger"]));
+        assert_eq!(e["secondary_keys"], json!([]));
+        assert_eq!(e["insertion_order"], json!(100));
+        assert_eq!(e["enabled"], json!(true));
+        assert_eq!(e["use_regex"], json!(true));
+        assert_eq!(e["position"], json!("before_char"));
+    }
+
+    #[test]
+    fn import_falls_back_to_the_dictionary_key_for_id() {
+        // uid absent: the stringified dict key is the id.
+        let entries = json!({
+            "7": { "key": ["x"], "content": "c" }
+        });
+        let loaded = world_info_to_book_entries(&entries);
+        assert_eq!(loaded[0]["id"], json!(7));
+    }
+}
+
+/// The embedded lorebook as a standalone SillyTavern World Info JSON
+/// document, if present (docs/book_world.md, docs/book_differences.md):
+/// the embedded `character_book` is converted to the World Info schema
+/// (entries dictionary keyed by id, `key`/`order`/`disable`, flat
+/// camelCase entry fields). AICC cards store their lore in
+/// `world.worldbook_entries`, which uses the embedded book's entry
+/// shape and goes through the same conversion. The lorebook's own
+/// `name` has no World Info home; it lives on in the exported file's
+/// name (see `lorebook_file_name`).
+pub fn export_lorebook(payload: &CardPayload) -> Option<String> {
+    let book = if payload.spec == SpecVersion::Aicc {
+        aicc_book(&payload.data)?
+    } else {
+        payload
+            .data
+            .get("character_book")
+            .filter(|b| b.is_object())?
+            .clone()
+    };
+    Some(to_pretty(&book_to_world_info(&book)))
 }
 
 /// The base file name for the lorebook export (no extension): the
@@ -1416,7 +1790,10 @@ mod tests {
         assert!(all["data"]["character_book"].is_object());
 
         let book = export_lorebook(&payload).unwrap();
-        assert!(book.contains("Book of Alice"));
+        let v: serde_json::Value = serde_json::from_str(&book).unwrap();
+        // Standalone World Info: an entries dictionary (the book's
+        // `name` lives only in the file name).
+        assert!(v["entries"].is_object());
         assert_eq!(
             lorebook_file_name(&payload).as_deref(),
             Some("Book of Alice")
@@ -1464,9 +1841,9 @@ mod tests {
         let payload = classify(PayloadKind::Chara, raw, 0, 1);
         let text = export_lorebook(&payload).unwrap();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(
-            v["name"], "Dia",
-            "empty lorebook name is filled with the character name"
+        assert!(
+            v["entries"].is_object(),
+            "the export is a World Info file; the lorebook's name is only in the file name"
         );
         assert_eq!(lorebook_file_name(&payload).as_deref(), Some("Dia_lore"));
 
@@ -1479,7 +1856,7 @@ mod tests {
         let payload = classify(PayloadKind::Chara, raw, 0, 1);
         let text = export_lorebook(&payload).unwrap();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["name"], "Sakura");
+        assert!(v["entries"].is_object());
         assert_eq!(lorebook_file_name(&payload).as_deref(), Some("Sakura_lore"));
     }
 
@@ -1622,11 +1999,10 @@ mod tests {
 
         let text = export_lorebook(&payload).unwrap();
         let book: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(
-            book["name"], "Dia",
-            "unnamed worldbook is filled with the character name"
-        );
-        assert_eq!(book["entries"].as_array().unwrap().len(), 1);
+        // World Info format: the entries dictionary; the worldbook's
+        // name lives only in the file name.
+        assert!(book["entries"].is_object());
+        assert_eq!(book["entries"]["0"]["content"], "The ferry.");
 
         assert_eq!(lorebook_file_name(&payload).as_deref(), Some("Dia_lore"));
 
@@ -1637,7 +2013,7 @@ mod tests {
         assert_eq!(lorebook_file_name(&payload).as_deref(), Some("Lowmarsh"));
         let book: serde_json::Value =
             serde_json::from_str(&export_lorebook(&payload).unwrap()).unwrap();
-        assert_eq!(book["name"], "Lowmarsh");
+        assert!(book["entries"].is_object());
 
         // No entries means no lorebook.
         let mut raw: serde_json::Value = serde_json::from_str(&aicc_card_json("Dia")).unwrap();

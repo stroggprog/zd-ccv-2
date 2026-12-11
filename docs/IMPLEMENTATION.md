@@ -416,3 +416,33 @@ persisted state (theme) survives the rename.
 About moved to the Help menu (user request, built as 2.0.27):
 separated from the two format links by a separator; File menu now
 goes Open Files..., Open Folder..., Save File, Quit. PLAN.md updated.
+
+Lorebook export/import rewritten against the format docs (user
+report: lorebooks exported from the app did not work when attached
+to cards in SillyTavern; docs/book_character.md, docs/book_world.md,
+docs/book_differences.md). Export Lorebook now converts the embedded
+`character_book` (and the AICC `world` book, whose entries share the
+book schema) to a genuine standalone World Info file: entries
+dictionary keyed by the stringified id with `uid`, `key`/
+`keysecondary`, `order` (from `insertion_order`), `disable`
+(inverted from `enabled`), `comment` (falling back to `name`),
+the integer position (extensions.position wins, root
+"after_char"/"before_char" falls back), `addMemo: true`, and the
+SillyTavern extension fields moved flat with camelCase names
+(`exclude_recursion` -> `excludeRecursion` and friends;
+`caseSensitive` falls back to the entry-root `case_sensitive`);
+`use_regex` and `priority` are dropped (World Info evaluates regex
+natively and uses `order` for budget priority); book-level metadata
+has no World Info home and is dropped - the lorebook's `name` lives
+on only in the exported file's name. Import (Load JSON) does the
+full reverse conversion: `uid` -> `id` (falling back to the
+dictionary key), `key`/`keysecondary` -> `keys`/`secondary_keys`,
+`order` -> `insertion_order`, `disable` inverted into `enabled`,
+position integer -> string-form root plus `extensions.position`,
+flat fields -> `extensions` with snake_case names, nulls dropped,
+`addMemo`/`uid` dropped, and the required book fields filled with
+spec defaults (`keys`, `content`, `enabled`, `insertion_order`,
+`use_regex`, root `position`). Tests: docs-example conversions in
+both directions, a World Info -> book -> World Info round trip, and
+defaults/fallback coverage; the export tests now assert the World
+Info shape. PLAN.md, PLAN2.md and README updated.

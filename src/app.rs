@@ -2641,7 +2641,10 @@ mod tests {
         viewer.export(ExportKind::Lorebook);
         let text = std::fs::read_to_string(dir.join("My World.json")).unwrap();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["name"], "My World");
+        // Standalone World Info: entries dictionary (the book's name
+        // lives only in the file name).
+        assert!(v["entries"].is_object());
+        assert_eq!(v["entries"]["0"]["content"], "x");
 
         viewer.export(ExportKind::All);
         let text = std::fs::read_to_string(dir.join("hero.json")).unwrap();
@@ -2683,7 +2686,7 @@ mod tests {
         viewer.export(ExportKind::Lorebook);
         let text = std::fs::read_to_string(dir.join("Dia_lore.json")).unwrap();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(v["name"], "Dia");
+        assert!(v["entries"].is_object(), "World Info format, no name field");
         let expected = format!(
             "Exported: {} (overwrites existing files)",
             dir.join("Dia_lore.json").display()

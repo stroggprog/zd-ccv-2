@@ -159,20 +159,22 @@ status bar reports the written path:
   `.json` extension.
 A `"character_book"` that is absent or `null` - common in real cards -
   counts as no lorebook for both the button state and the export.
-- Export Lorebook: the embedded `character_book` object as a standalone
-  lorebook JSON, to a file named after the lorebook's own `name` field
+- Export Lorebook: the embedded `character_book` converted to a
+  standalone SillyTavern World Info JSON file (entries dictionary
+  keyed by id, `key`/`keysecondary`/`order`/`disable`, flat camelCase
+  entry fields; see docs/book_world.md and docs/book_differences.md),
+  written to a file named after the lorebook's own `name` field
   (sanitized for the filesystem) with a `.json` extension, in the
   source file's folder. Disabled when the displayed chunk has no
   lorebook. If the lorebook has no completed `name`, the character's
-  name is inserted into the exported `name` field and the file is named
-  after the character with `_lore` appended (e.g. character "Dia" with
-  an unnamed lorebook exports `Dia_lore.json` with `"name": "Dia"`).
+  name is used for the file name (`<character>_lore.json`; World Info
+  files have no book-name field).
 - Export All: the complete embedded payload, including the lorebook, to
   the source file's name with a `.json` extension (this is the standard
   SillyTavern card JSON export shape).
 - AICC cards: Export Lorebook maps `world.worldbook_entries` (plus
-  `worldbook_name`) into the standalone lorebook shape; the button is
-  enabled only when that book has at least one entry. The lorebook's
+  `worldbook_name`) through the same World Info conversion; the button
+  is enabled only when that book has at least one entry. The lorebook's
   name-file fallback applies as usual (`<worldbook name>.json`, else
   `<character name>_lore.json`). Export Character keeps `world` intact -
   it is part of the AICC card object, not a separable book.

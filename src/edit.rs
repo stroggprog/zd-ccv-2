@@ -360,26 +360,132 @@ fn entries_array(value: &serde_json::Value) -> Vec<serde_json::Value> {
     value.as_array().cloned().unwrap_or_default()
 }
 
-/// Map a standalone SillyTavern world info entry list into the embedded
-/// character book shape: `key` becomes `keys`, `keysecondary` becomes
-/// `secondary_keys`; every other field is carried over untouched
-/// (PLAN2.md, Load JSON).
+/// Map a standalone SillyTavern World Info file into the embedded
+/// `character_book` entry shape (docs/book_world.md,
+/// docs/book_differences.md): the entries dictionary becomes an array,
+/// each entry gains `id` (from `uid`, falling back to the dictionary
+/// key), and the fields are converted to the book schema -
+/// `keys`/`secondary_keys`/`insertion_order`/`enabled` (inverted from
+/// `disable`), the string-form root `position` with the integer kept
+/// in `extensions.position`, and the World Info fields moved into
+/// `extensions` with snake_case names. `addMemo` and `uid` have no
+/// book home and are dropped. Required book fields (`keys`, `content`,
+/// `enabled`, `insertion_order`) get their spec defaults when absent.
 pub fn world_info_to_book_entries(entries: &serde_json::Value) -> Vec<serde_json::Value> {
     entries
         .as_object()
         .map(|map| {
-            map.values()
-                .map(|entry| {
-                    let mut e = entry.clone();
-                    if let Some(obj) = e.as_object_mut() {
-                        if let Some(keys) = obj.remove("key") {
-                            obj.insert("keys".into(), keys);
-                        }
-                        if let Some(secondary) = obj.remove("keysecondary") {
-                            obj.insert("secondary_keys".into(), secondary);
+            map.iter()
+                .enumerate()
+                .map(|(i, (dict_key, entry))| {
+                    let id = entry
+                        .get("uid")
+                        .and_then(|v| v.as_u64())
+                        .or_else(|| dict_key.parse::<u64>().ok())
+                        .unwrap_or(i as u64);
+                    let mut book = serde_json::Map::new();
+                    book.insert("id".into(), serde_json::json!(id));
+                    // Trigger fields: key -> keys, keysecondary ->
+                    // secondary_keys (required; default empty).
+                    book.insert(
+                        "keys".into(),
+                        entry.get("key").cloned().unwrap_or(serde_json::json!([])),
+                    );
+                    book.insert(
+                        "secondary_keys".into(),
+                        entry
+                            .get("keysecondary")
+                            .cloned()
+                            .unwrap_or(serde_json::json!([])),
+                    );
+                    if let Some(content) = entry.get("content") {
+                        book.insert("content".into(), content.clone());
+                    }
+                    for same in ["selective", "constant"] {
+                        if let Some(value) = entry.get(same) {
+                            book.insert(same.into(), value.clone());
                         }
                     }
-                    e
+                    if let Some(comment) = entry.get("comment") {
+                        book.insert("comment".into(), comment.clone());
+                    }
+                    // Insertion priority: order -> insertion_order
+                    // (required; spec default 100).
+                    book.insert(
+                        "insertion_order".into(),
+                        entry
+                            .get("order")
+                            .cloned()
+                            .unwrap_or(serde_json::json!(100)),
+                    );
+                    // Logical inversion: disable -> enabled (default
+                    // true).
+                    let enabled = entry
+                        .get("disable")
+                        .and_then(|v| v.as_bool())
+                        .map(|disable| !disable)
+                        .unwrap_or(true);
+                    book.insert("enabled".into(), serde_json::json!(enabled));
+                    // use_regex: World Info evaluates /regex/ natively;
+                    // the book schema defaults it to true.
+                    book.insert("use_regex".into(), serde_json::json!(true));
+                    // Prompt position: the World Info integer 0-7 becomes
+                    // the string-form root position ("after_char" only
+                    // for 1) plus the exact integer in extensions.
+                    let position = entry.get("position").and_then(|v| v.as_u64()).unwrap_or(0);
+                    book.insert(
+                        "position".into(),
+                        serde_json::json!(if position == 1 { "after_char" } else { "before_char" }),
+                    );
+                    let mut ext = serde_json::Map::new();
+                    ext.insert("position".into(), serde_json::json!(position));
+                    // SillyTavern entry fields move into `extensions`;
+                    // most keep their name, the camelCase ones become
+                    // snake_case. caseSensitive also lands on the entry
+                    // root (the book spec allows both).
+                    let pairs: [(&str, &str); 20] = [
+                        ("selectiveLogic", "selectiveLogic"),
+                        ("useProbability", "useProbability"),
+                        ("probability", "probability"),
+                        ("depth", "depth"),
+                        ("role", "role"),
+                        ("group", "group"),
+                        ("vectorized", "vectorized"),
+                        ("sticky", "sticky"),
+                        ("cooldown", "cooldown"),
+                        ("delay", "delay"),
+                        ("excludeRecursion", "exclude_recursion"),
+                        ("preventRecursion", "prevent_recursion"),
+                        ("delayUntilRecursion", "delay_until_recursion"),
+                        ("displayIndex", "display_index"),
+                        ("groupOverride", "group_override"),
+                        ("groupWeight", "group_weight"),
+                        ("useGroupScoring", "use_group_scoring"),
+                        ("scanDepth", "scan_depth"),
+                        ("matchWholeWords", "match_whole_words"),
+                        ("automationId", "automation_id"),
+                    ];
+                    for (wi_name, ext_name) in pairs {
+                        if let Some(value) = entry.get(wi_name) {
+                            if !value.is_null() {
+                                ext.insert(ext_name.into(), value.clone());
+                            }
+                        }
+                    }
+                    if let Some(value) = entry.get("caseSensitive") {
+                        if !value.is_null() {
+                            ext.insert("case_sensitive".into(), value.clone());
+                            book.insert("case_sensitive".into(), value.clone());
+                        }
+                    }
+                    if !ext.is_empty() {
+                        book.insert(
+                            "extensions".into(),
+                            serde_json::Value::Object(ext),
+                        );
+                    }
+                    // addMemo and uid have no book home: dropped.
+                    serde_json::Value::Object(book)
                 })
                 .collect()
         })
