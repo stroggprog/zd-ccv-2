@@ -4,10 +4,9 @@ A cross-platform desktop viewer, editor and creator for SillyTavern
 character cards (V1/V2/V3) and AICC cards (Rin Chat / "Rin Cards"),
 both stored as JSON inside PNG files.
 
-zd-ccv-2 is a rebuild of [zd-ccv](https://github.com/stroggprog/zd-ccv)
-(v1: a viewer) with the version 2 editing and creation features on
-top. The specifications live in `docs/PLAN.md` (viewer),
-`docs/PLAN2.md` (editing) and `docs/IMPLEMENTATION.md` (build order
+zd-ccv-2 is a rebuild of ''zd-ccv'' (no longer available) adding
+editing and creation features on top. The specifications live in
+`docs/PLAN.md` (viewer), `docs/PLAN2.md` (editing) and `docs/IMPLEMENTATION.md` (build order
 and progress tracker). The source of truth for the current state of
 the application is `docs/IMPLEMENTATION.md`.
 
@@ -15,6 +14,15 @@ Note: This is not a fork of zd-ccv. Some code was harvested from it,
 but on the whole this was a rebuild using the same specification.
 
 Disclaimer: this program was vibe coded.
+
+## Info and Binaries
+
+An article about this application can be found [here](https://philip-p-ide.uk/doku.php/blog/articles/software/zd-ccv)
+
+Prebuilt binaries for Debian branch linux distros and Windows can be downloaded [here](https://philip-p-ide.uk/doku.php/blog/aardvaark/downloads#zd-ccv)
+
+Note that in the 'About' menu option is a button to check this repository
+to determine whether there is a more recent version.
 
 ## Features
 
