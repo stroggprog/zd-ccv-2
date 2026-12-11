@@ -13,6 +13,8 @@ the application is `docs/IMPLEMENTATION.md`.
 Note: This is not a fork of zd-ccv. Some code was harvested from it,
 but on the whole this was a rebuild using the same specification.
 
+Take a look at [zd-lore](https://github.com/stroggprog/zd-lore) for a lorebook editor.
+
 Disclaimer: this program was vibe coded.
 
 ## Info and Binaries
