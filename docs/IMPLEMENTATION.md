@@ -458,3 +458,10 @@ converter). Both use the same `<lorebook name>.json` file name.
 Export bar: four buttons (Export Character, Export Lorebook, Export
 World Info, Export All). PLAN.md and README updated; tests cover
 both buttons and both formats.
+
+Public repository (user announcement, built as 2.0.30): the About
+dialog's link and update check now use the public address
+`https://github.com/stroggprog/zd-ccv-2` and the GitHub raw manifest
+`https://raw.githubusercontent.com/stroggprog/zd-ccv-2/main/Cargo.toml`
+(replacing the temporary nas3 Forgejo URLs). PLAN2.md updated; the
+live network test verified the manifest fetch.

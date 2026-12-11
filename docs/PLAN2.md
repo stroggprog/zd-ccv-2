@@ -159,7 +159,9 @@ Export Character/Lorebook/All operate on the edited data
 
 ## Fork Bookkeeping
 PLAN.md has the version.rs build-bump convention and the repo URL for update checks.
-This fork keeps the same repo/versioning scheme.
+This project keeps the same versioning scheme and is public at
+`https://github.com/stroggprog/zd-ccv-2`; the About dialog links there
+and its update check fetches
+`https://raw.githubusercontent.com/stroggprog/zd-ccv-2/main/Cargo.toml`.
 PLAN2 gets a version bump (v2.0.0)
-The url for testing updates is "http://nas3:3000/phil/zd-ccv-2/raw/branch/main/Cargo.toml" (this address will change in the future)
 The About dialogue's Github link should change to this address.

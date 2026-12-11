@@ -1,22 +1,18 @@
-//! Update checks against the fork's repository.
+//! Update checks against the project's public repository.
 //!
 //! The About dialog offers a "Check 4 Update" action: fetch the
 //! `Cargo.toml` from the repository's default branch (`main`), read the
 //! `[package] version`, and compare it with the local `Version`.
-//!
-//! PLAN2.md (Fork Bookkeeping): the test URL is the Forgejo raw
-//! manifest and the About link points at the repository page; both
-//! addresses will change in the future.
 
 use crate::version::Version;
 use std::time::Duration;
 
 /// The repository page, opened by the About dialog's hyperlink.
-pub const REPO_URL: &str = "http://nas3:3000/phil/zd-ccv-2";
+pub const REPO_URL: &str = "https://github.com/stroggprog/zd-ccv-2";
 
 /// The raw `Cargo.toml` of the repository's default branch.
 pub const CARGO_MANIFEST_URL: &str =
-    "http://nas3:3000/phil/zd-ccv-2/raw/branch/main/Cargo.toml";
+    "https://raw.githubusercontent.com/stroggprog/zd-ccv-2/main/Cargo.toml";
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
