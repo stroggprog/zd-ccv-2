@@ -36,9 +36,11 @@ Disclaimer: this program was vibe coded.
   SillyTavern would use (`ccv3` first, then the first `chara`).
 - Exports: Export Character (card JSON without the embedded
   lorebook), Export Lorebook (the embedded lorebook or AICC
-  worldbook converted to a standalone SillyTavern World Info JSON)
-  and Export All (the complete
-  payload) - written next to the image, status bar reports the path.
+  worldbook in its own character_book format), Export World Info
+  (the same lorebook converted to a standalone SillyTavern World
+  Info JSON for SillyTavern's World Info panel) and Export All (the
+  complete payload) - written next to the image, status bar reports
+  the path.
 - Themes: System / Light / Dark, persisted across runs.
 - About dialog with a repository link and a "Check 4 Update" button
   (compares the build against the repository's `Cargo.toml` on a

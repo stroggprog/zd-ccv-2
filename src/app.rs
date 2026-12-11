@@ -59,6 +59,7 @@ impl Theme {
 enum ExportKind {
     Character,
     Lorebook,
+    WorldInfo,
     All,
 }
 
@@ -1676,6 +1677,13 @@ impl Viewer {
                         let dir = card.path.parent().unwrap_or(std::path::Path::new("."));
                         (dir.join(format!("{name}.json")), book)
                     }
+                    ExportKind::WorldInfo => {
+                        let book = crate::card::export_world_info(payload)?;
+                        let name =
+                            crate::card::lorebook_file_name(payload).unwrap_or_else(|| "lorebook".into());
+                        let dir = card.path.parent().unwrap_or(std::path::Path::new("."));
+                        (dir.join(format!("{name}.json")), book)
+                    }
                 };
                 Some((
                     path.clone(),
@@ -1792,13 +1800,24 @@ impl Viewer {
                         if ui
                             .button("Export Lorebook")
                             .on_hover_text(if has_book {
-                                "Write the embedded lorebook to <lorebook name>.json in the image folder"
+                                "Write the embedded lorebook in its own character_book format to <lorebook name>.json in the image folder"
                             } else {
                                 "The displayed chunk has no embedded lorebook"
                             })
                             .clicked()
                         {
                             export = Some(ExportKind::Lorebook);
+                        }
+                        if ui
+                            .button("Export World Info")
+                            .on_hover_text(if has_book {
+                                "Write the embedded lorebook converted to a standalone SillyTavern World Info file (entries dictionary) for SillyTavern's World Info panel"
+                            } else {
+                                "The displayed chunk has no embedded lorebook"
+                            })
+                            .clicked()
+                        {
+                            export = Some(ExportKind::WorldInfo);
                         }
                     });
                     if ui
@@ -2641,8 +2660,14 @@ mod tests {
         viewer.export(ExportKind::Lorebook);
         let text = std::fs::read_to_string(dir.join("My World.json")).unwrap();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        // Standalone World Info: entries dictionary (the book's name
-        // lives only in the file name).
+        // Export Lorebook keeps the character_book format.
+        assert_eq!(v["name"], "My World");
+        assert!(v["entries"].is_array());
+
+        viewer.export(ExportKind::WorldInfo);
+        let text = std::fs::read_to_string(dir.join("My World.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        // Export World Info converts it to the entries dictionary.
         assert!(v["entries"].is_object());
         assert_eq!(v["entries"]["0"]["content"], "x");
 
@@ -2686,7 +2711,7 @@ mod tests {
         viewer.export(ExportKind::Lorebook);
         let text = std::fs::read_to_string(dir.join("Dia_lore.json")).unwrap();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert!(v["entries"].is_object(), "World Info format, no name field");
+        assert_eq!(v["name"], "Dia");
         let expected = format!(
             "Exported: {} (overwrites existing files)",
             dir.join("Dia_lore.json").display()

@@ -1105,16 +1105,43 @@ mod book_tests {
     }
 }
 
+/// The embedded lorebook as a standalone `character_book` JSON
+/// document, if present - the book's own format, verbatim. A lorebook
+/// without a completed `name` gets the character's name inserted into
+/// its `name` field on export. AICC cards store their lore in
+/// `world.worldbook_entries`, which uses the same entry schema and is
+/// exported as a `character_book`.
+pub fn export_lorebook(payload: &CardPayload) -> Option<String> {
+    let mut book = if payload.spec == SpecVersion::Aicc {
+        aicc_book(&payload.data)?
+    } else {
+        payload
+            .data
+            .get("character_book")
+            .filter(|b| b.is_object())?
+            .clone()
+    };
+    let unnamed = trimmed_str(book.get("name")).is_none();
+    if unnamed {
+        let character = trimmed_str(payload.data.get("name"))
+            .unwrap_or("lorebook")
+            .to_string();
+        book.as_object_mut()?
+            .insert("name".to_string(), serde_json::Value::String(character));
+    }
+    Some(to_pretty(&book))
+}
+
 /// The embedded lorebook as a standalone SillyTavern World Info JSON
 /// document, if present (docs/book_world.md, docs/book_differences.md):
 /// the embedded `character_book` is converted to the World Info schema
 /// (entries dictionary keyed by id, `key`/`order`/`disable`, flat
-/// camelCase entry fields). AICC cards store their lore in
-/// `world.worldbook_entries`, which uses the embedded book's entry
-/// shape and goes through the same conversion. The lorebook's own
-/// `name` has no World Info home; it lives on in the exported file's
-/// name (see `lorebook_file_name`).
-pub fn export_lorebook(payload: &CardPayload) -> Option<String> {
+/// camelCase entry fields) so it can be imported into SillyTavern's
+/// World Info panel. AICC cards store their lore in
+/// `world.worldbook_entries`, which goes through the same conversion.
+/// The lorebook's `name` has no World Info home; it lives on in the
+/// exported file's name (see `lorebook_file_name`).
+pub fn export_world_info(payload: &CardPayload) -> Option<String> {
     let book = if payload.spec == SpecVersion::Aicc {
         aicc_book(&payload.data)?
     } else {
@@ -1791,9 +1818,13 @@ mod tests {
 
         let book = export_lorebook(&payload).unwrap();
         let v: serde_json::Value = serde_json::from_str(&book).unwrap();
-        // Standalone World Info: an entries dictionary (the book's
-        // `name` lives only in the file name).
-        assert!(v["entries"].is_object());
+        // Export Lorebook keeps the book's own character_book format.
+        assert_eq!(v["name"], "Book of Alice");
+        assert!(v["entries"].is_array());
+        // Export World Info converts it to the World Info schema.
+        let wi: serde_json::Value =
+            serde_json::from_str(&export_world_info(&payload).unwrap()).unwrap();
+        assert!(wi["entries"].is_object());
         assert_eq!(
             lorebook_file_name(&payload).as_deref(),
             Some("Book of Alice")
@@ -1841,11 +1872,17 @@ mod tests {
         let payload = classify(PayloadKind::Chara, raw, 0, 1);
         let text = export_lorebook(&payload).unwrap();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert!(
-            v["entries"].is_object(),
-            "the export is a World Info file; the lorebook's name is only in the file name"
+        assert_eq!(
+            v["name"], "Dia",
+            "empty lorebook name is filled with the character name"
         );
         assert_eq!(lorebook_file_name(&payload).as_deref(), Some("Dia_lore"));
+        // World Info export has no name field; the name is only in the
+        // file name.
+        let wi: serde_json::Value =
+            serde_json::from_str(&export_world_info(&payload).unwrap()).unwrap();
+        assert!(wi["entries"].is_object());
+        assert!(wi.get("name").is_none());
 
         // Same when the name key is entirely absent.
         let raw = serde_json::json!({
@@ -1856,7 +1893,7 @@ mod tests {
         let payload = classify(PayloadKind::Chara, raw, 0, 1);
         let text = export_lorebook(&payload).unwrap();
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert!(v["entries"].is_object());
+        assert_eq!(v["name"], "Sakura");
         assert_eq!(lorebook_file_name(&payload).as_deref(), Some("Sakura_lore"));
     }
 
@@ -1999,10 +2036,16 @@ mod tests {
 
         let text = export_lorebook(&payload).unwrap();
         let book: serde_json::Value = serde_json::from_str(&text).unwrap();
-        // World Info format: the entries dictionary; the worldbook's
-        // name lives only in the file name.
-        assert!(book["entries"].is_object());
-        assert_eq!(book["entries"]["0"]["content"], "The ferry.");
+        // Export Lorebook keeps the AICC worldbook's own format; the
+        // unnamed worldbook's name is filled with the character name.
+        assert_eq!(book["name"], "Dia");
+        assert_eq!(book["entries"].as_array().unwrap().len(), 1);
+        // Export World Info converts it; the name lives only in the
+        // file name.
+        let wi: serde_json::Value =
+            serde_json::from_str(&export_world_info(&payload).unwrap()).unwrap();
+        assert!(wi["entries"].is_object());
+        assert_eq!(wi["entries"]["0"]["content"], "The ferry.");
 
         assert_eq!(lorebook_file_name(&payload).as_deref(), Some("Dia_lore"));
 
@@ -2013,7 +2056,7 @@ mod tests {
         assert_eq!(lorebook_file_name(&payload).as_deref(), Some("Lowmarsh"));
         let book: serde_json::Value =
             serde_json::from_str(&export_lorebook(&payload).unwrap()).unwrap();
-        assert!(book["entries"].is_object());
+        assert_eq!(book["name"], "Lowmarsh");
 
         // No entries means no lorebook.
         let mut raw: serde_json::Value = serde_json::from_str(&aicc_card_json("Dia")).unwrap();

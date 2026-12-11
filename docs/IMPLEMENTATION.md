@@ -446,3 +446,15 @@ spec defaults (`keys`, `content`, `enabled`, `insertion_order`,
 both directions, a World Info -> book -> World Info round trip, and
 defaults/fallback coverage; the export tests now assert the World
 Info shape. PLAN.md, PLAN2.md and README updated.
+
+Export Lorebook / Export World Info split (user report: exporting a
+character_book produced a world_book; built as 2.0.29): the two
+formats are now exported separately and correctly - Export Lorebook
+writes the embedded book (or the AICC worldbook) in its own
+character_book format, verbatim, with the character name filling an
+unnamed book's `name` per the original spec; the new Export World
+Info button writes the World Info conversion (the v2.0.28
+converter). Both use the same `<lorebook name>.json` file name.
+Export bar: four buttons (Export Character, Export Lorebook, Export
+World Info, Export All). PLAN.md and README updated; tests cover
+both buttons and both formats.
