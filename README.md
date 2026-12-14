@@ -26,6 +26,12 @@ Prebuilt binaries for Debian branch linux distros and Windows can be downloaded 
 Note that in the 'About' menu option is a button to check this repository
 to determine whether there is a more recent version.
 
+SillyTavern Card with multiple definitions:
+<img src="images/zd-ccv2-image.png" alt="screenshot" width=600px>
+
+Rin Chat (aicc) card:
+<img src="images/zd-ccv2-matilda.png" alt="screenshot" width=600px>
+
 ## Features
 
 ### Viewing
